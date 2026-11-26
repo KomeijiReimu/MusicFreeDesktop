@@ -18,22 +18,22 @@ import type { IWindowManager } from '@appTypes/main/windowManager';
 import type { IDatabaseProvider } from '@appTypes/infra/database';
 import type { IAppConfigReader } from '@appTypes/infra/appConfig';
 import type {
+    IAudioFormat,
     ILocalMusicItem,
     IScanFolder,
     IScanProgress,
     IScanResult,
-    IScanFailure,
-    IAudioFormat,
     ILocalMusicMetadata,
+    ILocalMusicTagWriteResult,
 } from '@appTypes/infra/localMusic';
 import type { IMediaMetaProvider } from '@appTypes/infra/mediaMeta';
+import type { IAudioTagWriter } from '@appTypes/infra/audioTag';
 import { LOCAL_PLUGIN_NAME, INTERNAL_SLIM_KEY } from '@common/constant';
 import { pathToFileURL } from 'url';
 import { IPC, SCAN_BATCH_SIZE } from '../common/constant';
 import { discoverAudioFiles, diffWithDb } from './scanner';
-import { parseFileMetadata } from './metadataParser';
-import { canWriteTags, writeFileTags } from './metadataWriter';
-import { parseAudioMeta } from '../common/parseAudioMeta';
+import { parseFileMetadata, toAudioColumns } from './metadataParser';
+import { invalidateAudioMeta, parseAudioFormat, parseAudioMeta } from '../common/parseAudioMeta';
 import { getDirectories, importPaths } from './pathImport';
 
 function metadataFilePath(value: unknown): string {
@@ -63,7 +63,22 @@ interface ILocalMusicQueries {
     /** 更新本地歌曲的标题/艺术家/专辑 */
     updateMusicMeta: Database.Statement;
     getFileMetadata: Database.Statement;
-    updateAudioFormat: Database.Statement;
+    updateRawAudioFormat: Database.Statement;
+    /** 只更新编码列（补录升级前入库的歌曲，不触碰用户编辑过的标签） */
+    updateAudioSummary: Database.Statement;
+}
+
+/** 数据库行 → 编码参数；尚未解析（升级后未重新扫描）时为 undefined */
+function toAudioFormat(row: ILocalMusicItem): IAudioFormat | undefined {
+    if (!row.codec) return undefined;
+    return {
+        codec: row.codec,
+        lossless: row.lossless === null ? undefined : row.lossless === 1,
+        bitrate: row.bitrate ?? undefined,
+        sampleRate: row.sampleRate ?? undefined,
+        bitsPerSample: row.bitsPerSample ?? undefined,
+        channels: row.channels ?? undefined,
+    };
 }
 
 function createQueries(db: Database.Database): ILocalMusicQueries {
@@ -85,11 +100,13 @@ function createQueries(db: Database.Database): ILocalMusicQueries {
             INSERT INTO local_music
                 (file_path, platform, music_id, title, artist, album, duration, artwork,
                  folder, file_size, file_mtime, scan_folder_id, created_at,
-                 audio_format, audio_format_size, audio_format_mtime)
+                 audio_format, audio_format_size, audio_format_mtime,
+                 codec, lossless, bitrate, sample_rate, bits_per_sample, channels)
             VALUES
                 (@filePath, @platform, @id, @title, @artist, @album, @duration, @artwork,
                  @folder, @fileSize, @fileMtime, @scanFolderId, @createdAt,
-                 @audioFormat, @fileSize, @formatFileMtime)
+                 @audioFormat, @fileSize, @formatFileMtime,
+                 @codec, @lossless, @bitrate, @sampleRate, @bitsPerSample, @channels)
             ON CONFLICT(file_path) DO UPDATE SET
                 platform = excluded.platform,
                 music_id = excluded.music_id,
@@ -104,7 +121,13 @@ function createQueries(db: Database.Database): ILocalMusicQueries {
                 scan_folder_id = excluded.scan_folder_id,
                 audio_format = excluded.audio_format,
                 audio_format_size = excluded.audio_format_size,
-                audio_format_mtime = excluded.audio_format_mtime
+                audio_format_mtime = excluded.audio_format_mtime,
+                codec = excluded.codec,
+                lossless = excluded.lossless,
+                bitrate = excluded.bitrate,
+                sample_rate = excluded.sample_rate,
+                bits_per_sample = excluded.bits_per_sample,
+                channels = excluded.channels
         `),
         deleteLocalMusic: db.prepare('DELETE FROM local_music WHERE file_path = ?'),
         deleteLocalMusicByScanFolder: db.prepare(
@@ -117,14 +140,16 @@ function createQueries(db: Database.Database): ILocalMusicQueries {
             'SELECT file_path AS filePath FROM local_music WHERE platform = ? AND music_id = ?',
         ),
         getLocalMusicByScanFolder: db.prepare(
-            'SELECT file_path, file_size, file_mtime FROM local_music WHERE scan_folder_id = ?',
+            'SELECT file_path, file_size, file_mtime, codec FROM local_music WHERE scan_folder_id = ?',
         ),
 
         // ─── 全量查歌曲列表 ───
         getAllMusic: db.prepare(`
             SELECT file_path AS filePath, platform, music_id AS id, title, artist, album,
                    duration, artwork, folder, file_size AS fileSize, file_mtime AS fileMtime,
-                   scan_folder_id AS scanFolderId, created_at AS createdAt
+                   scan_folder_id AS scanFolderId, created_at AS createdAt,
+                   codec, lossless, bitrate, sample_rate AS sampleRate,
+                   bits_per_sample AS bitsPerSample, channels
             FROM local_music ORDER BY title
         `),
 
@@ -139,9 +164,14 @@ function createQueries(db: Database.Database): ILocalMusicQueries {
                    audio_format_size AS formatSize, audio_format_mtime AS formatMtime
             FROM local_music WHERE file_path = ?
         `),
-        updateAudioFormat: db.prepare(`
+        updateRawAudioFormat: db.prepare(`
             UPDATE local_music SET audio_format = @audioFormat,
                 audio_format_size = @fileSize, audio_format_mtime = @fileMtime
+            WHERE file_path = @filePath
+        `),
+        updateAudioSummary: db.prepare(`
+            UPDATE local_music SET codec = @codec, lossless = @lossless, bitrate = @bitrate,
+                sample_rate = @sampleRate, bits_per_sample = @bitsPerSample, channels = @channels
             WHERE file_path = @filePath
         `),
     };
@@ -149,12 +179,15 @@ function createQueries(db: Database.Database): ILocalMusicQueries {
 
 // ─── LocalMusicManager ───
 
+type FolderScanResult = IScanResult & { backfilled: boolean };
+
 class LocalMusicManager {
     private isSetup = false;
     private db!: IDatabaseProvider;
     private windowManager!: IWindowManager;
     private appConfig!: IAppConfigReader;
     private mediaMeta!: IMediaMetaProvider;
+    private audioTag!: IAudioTagWriter;
     private queries!: ILocalMusicQueries;
     private isScanning = false;
     private cancelledFolderIds = new Set<string>();
@@ -162,7 +195,7 @@ class LocalMusicManager {
         scanFolderId: string;
         folderPath: string;
         callbacks: Array<{
-            resolve: (result: IScanResult) => void;
+            resolve: (result: FolderScanResult) => void;
             reject: (error: unknown) => void;
         }>;
     }> = [];
@@ -172,12 +205,14 @@ class LocalMusicManager {
         windowManager: IWindowManager;
         appConfig: IAppConfigReader;
         mediaMeta: IMediaMetaProvider;
+        audioTag: IAudioTagWriter;
     }) {
         if (this.isSetup) return;
         this.db = deps.db;
         this.windowManager = deps.windowManager;
         this.appConfig = deps.appConfig;
         this.mediaMeta = deps.mediaMeta;
+        this.audioTag = deps.audioTag;
 
         const db = deps.db.getDatabase();
         this.queries = createQueries(db);
@@ -218,7 +253,7 @@ class LocalMusicManager {
                 skipLyrics: true,
                 fileInfo: { size: stat.size, mtime: stat.mtimeMs },
             });
-            this.queries.updateAudioFormat.run({
+            this.queries.updateRawAudioFormat.run({
                 filePath,
                 audioFormat: JSON.stringify(meta.format),
                 fileSize: meta.fileSize,
@@ -257,7 +292,7 @@ class LocalMusicManager {
                         ),
                     };
                 }
-                this.queries.updateAudioFormat.run({
+                this.queries.updateRawAudioFormat.run({
                     filePath,
                     audioFormat: JSON.stringify(format),
                     fileSize: meta.fileSize,
@@ -323,7 +358,7 @@ class LocalMusicManager {
                         );
                         if (queueIdx !== -1) {
                             const removed = this.scanQueue.splice(queueIdx, 1)[0];
-                            const cancelResult: IScanResult = {
+                            const cancelResult: FolderScanResult = {
                                 added: 0,
                                 updated: 0,
                                 removed: 0,
@@ -331,6 +366,7 @@ class LocalMusicManager {
                                 elapsed: 0,
                                 failed: 0,
                                 failures: [],
+                                backfilled: false,
                             };
                             removed.callbacks.forEach((cb) => cb.resolve(cancelResult));
                         } else {
@@ -436,19 +472,23 @@ class LocalMusicManager {
                 _evt,
                 filePath: string,
                 meta: { title: string; artist: string; album: string },
-            ): Promise<{ fileTagWritten: boolean; tagWarning: string | null }> => {
+            ): Promise<ILocalMusicTagWriteResult> => {
                 // 1. 写入文件标签（支持格式才实际写入）
-                let tagWarning = canWriteTags(filePath);
+                let tagWarning: string | null = null;
                 let fileTagWritten = false;
-
-                if (tagWarning === null) {
+                if (this.audioTag.canWrite(filePath)) {
                     try {
-                        await writeFileTags(filePath, meta);
+                        await this.audioTag.write(filePath, meta);
                         fileTagWritten = true;
                     } catch (error) {
                         // 保留 DB 展示标签降级，同时把文件写入失败原因返回给编辑界面。
                         tagWarning = error instanceof Error ? error.message : String(error);
+                    } finally {
+                        // 写失败也可能已经部分改动文件。
+                        invalidateAudioMeta(filePath);
                     }
+                } else {
+                    tagWarning = '无法写入此文件的标签，仅更新数据库记录';
                 }
 
                 // 2. 更新数据库
@@ -463,6 +503,10 @@ class LocalMusicManager {
                 return { fileTagWritten, tagWarning };
             },
         );
+
+        ipcMain.handle(IPC.CAN_WRITE_TAGS, (_evt, filePath: string) =>
+            this.audioTag.canWrite(filePath),
+        );
     }
 
     // ─── 扫描队列 ───
@@ -471,8 +515,8 @@ class LocalMusicManager {
      * 将扫描请求加入队列。
      * 保证全局同一时刻最多只有一个 scanFolder 在执行。
      */
-    private enqueueScan(scanFolderId: string, folderPath: string): Promise<IScanResult> {
-        return new Promise<IScanResult>((resolve, reject) => {
+    private enqueueScan(scanFolderId: string, folderPath: string): Promise<FolderScanResult> {
+        return new Promise<FolderScanResult>((resolve, reject) => {
             const pending = this.scanQueue.find((q) => q.scanFolderId === scanFolderId);
             if (pending) {
                 pending.callbacks.push({ resolve, reject });
@@ -527,7 +571,7 @@ class LocalMusicManager {
 
     // ─── 核心：增量扫描 ───
 
-    private async scanFolder(scanFolderId: string, folderPath: string): Promise<IScanResult> {
+    private async scanFolder(scanFolderId: string, folderPath: string): Promise<FolderScanResult> {
         this.isScanning = true;
         const startTime = Date.now();
 
@@ -540,7 +584,12 @@ class LocalMusicManager {
                 scanned: 0,
                 total: 0,
             });
-            const diskFiles = await discoverAudioFiles(folderPath, excludedPaths);
+            const {
+                files: diskFiles,
+                unreadableDirs,
+                unreadableFiles,
+                failures,
+            } = await discoverAudioFiles(folderPath, excludedPaths);
 
             // Phase 2: 增量 diff
             this.broadcastProgress({
@@ -552,13 +601,13 @@ class LocalMusicManager {
                 file_path: string;
                 file_size: number | null;
                 file_mtime: number | null;
+                codec: string | null;
             }>;
-            const diff = diffWithDb(diskFiles, dbRows);
+            const diff = diffWithDb(diskFiles, dbRows, unreadableDirs, unreadableFiles);
 
             // Phase 3: 解析新增/变更文件的 metadata
             const toProcess = [...diff.added, ...diff.changed];
             const db = this.db.getDatabase();
-            const failures: IScanFailure[] = [];
             const addedPaths = new Set(diff.added.map((file) => file.filePath));
             let added = 0;
             let updated = 0;
@@ -606,6 +655,12 @@ class LocalMusicManager {
                                 createdAt: item.createdAt,
                                 audioFormat: item.format ? JSON.stringify(item.format) : null,
                                 formatFileMtime: item.formatFileMtime ?? null,
+                                codec: item.codec,
+                                lossless: item.lossless,
+                                bitrate: item.bitrate,
+                                sampleRate: item.sampleRate,
+                                bitsPerSample: item.bitsPerSample,
+                                channels: item.channels,
                             });
                         }
                     })();
@@ -627,6 +682,31 @@ class LocalMusicManager {
                 await new Promise((resolve) => setImmediate(resolve));
             }
 
+            // Phase 3b: 补录升级前入库歌曲的编码参数
+            let backfilled = false;
+            for (let i = 0; i < diff.missingFormat.length; i += SCAN_BATCH_SIZE) {
+                if (this.cancelledFolderIds.has(scanFolderId)) break;
+                const batch = diff.missingFormat.slice(i, i + SCAN_BATCH_SIZE);
+                const rows: Array<ReturnType<typeof toAudioColumns> & { filePath: string }> = [];
+                for (const filePath of batch) {
+                    rows.push({ filePath, ...toAudioColumns(await parseAudioFormat(filePath)) });
+                }
+                if (this.cancelledFolderIds.has(scanFolderId)) break;
+                db.transaction(() => {
+                    for (const row of rows) this.queries.updateAudioSummary.run(row);
+                })();
+                backfilled ||= rows.some(({ codec }) => codec !== '');
+
+                this.broadcastProgress({
+                    phase: 'parsing',
+                    scanned: Math.min(i + SCAN_BATCH_SIZE, diff.missingFormat.length),
+                    total: diff.missingFormat.length,
+                    current: batch[batch.length - 1],
+                    failed: failures.length,
+                });
+                await new Promise((resolve) => setImmediate(resolve));
+            }
+
             // Phase 4: 删除已不存在的文件
             if (diff.removed.length > 0 && !this.cancelledFolderIds.has(scanFolderId)) {
                 db.transaction(() => {
@@ -645,6 +725,7 @@ class LocalMusicManager {
                 elapsed: Date.now() - startTime,
                 failed: failures.length,
                 failures,
+                backfilled,
             };
         } finally {
             this.isScanning = false;
@@ -677,6 +758,8 @@ class LocalMusicManager {
                 url: pathToFileURL(row.filePath).toString(),
                 localPath: row.filePath,
                 folder: row.folder,
+                fileSize: row.fileSize,
+                audioFormat: toAudioFormat(row),
             } as IMusic.IMusicItem;
         }
         return {
@@ -690,6 +773,8 @@ class LocalMusicManager {
             [INTERNAL_SLIM_KEY]: true,
             folder: row.folder,
             localPath: row.filePath,
+            fileSize: row.fileSize,
+            audioFormat: toAudioFormat(row),
         } as IMusic.IMusicItem;
     }
 
@@ -713,6 +798,7 @@ class LocalMusicManager {
             try {
                 const result = await this.enqueueScan(folder.id, folder.folderPath);
                 if (result.failed > 0) console.warn('[localMusic] 扫描部分失败', result.failures);
+                if (result.backfilled) hasChanges = true;
                 if (result.added > 0 || result.updated > 0 || result.removed > 0) {
                     this.queries.updateScanFolderLastScan.run({
                         id: folder.id,

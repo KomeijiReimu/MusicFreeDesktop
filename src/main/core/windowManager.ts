@@ -84,6 +84,15 @@ function normalizeWindowPosition(win: BrowserWindow, position: { x: number; y: n
     return needCorrection;
 }
 
+/** Linux 上无边框窗口保持直角（Electron 43 起 Linux 也默认圆角）；其余平台沿用默认值 */
+const FRAMELESS_ROUNDED_CORNERS = process.platform !== 'linux';
+
+// ─── 主窗口尺寸常量 ───
+
+/** 主窗口最小尺寸：宽度受播放栏控件限制，低于 1080 时右侧按钮被挤出 */
+const MAIN_MIN_WIDTH = 1080;
+const MAIN_MIN_HEIGHT = 600;
+
 // ─── 歌词窗口尺寸常量（与旧版保持一致） ───
 
 const LYRIC_MIN_WIDTH = 920;
@@ -184,6 +193,11 @@ class WindowManager implements IWindowManager {
             if (windowType === 'main') win.setSkipTaskbar(false);
             win.minimize();
         }
+    }
+
+    public createHiddenMainWindow(): void {
+        if (this.isWindowExist('main')) return;
+        this.createMainWindow(false);
     }
 
     public hideWindow(windowType: WindowType): void {
@@ -366,7 +380,7 @@ class WindowManager implements IWindowManager {
 
     /**************************** Main Window ***************************/
 
-    private createMainWindow(): void {
+    private createMainWindow(show = true): void {
         // 清理旧窗口
         const old = this.windows.get('main');
         if (old) {
@@ -379,12 +393,15 @@ class WindowManager implements IWindowManager {
         }
 
         const initSize = appConfig.getConfigByKey('private.mainWindowSize');
+        // 不超过主显示器工作区：小屏或高缩放下（如 1366×768、1080p@150%）默认尺寸会超出屏幕
+        const { workAreaSize } = screen.getPrimaryDisplay();
 
         const mainWindow = new BrowserWindow({
-            height: initSize?.height ?? 860,
-            width: initSize?.width ?? 1290,
-            minHeight: 760,
-            minWidth: 1080,
+            height: Math.min(initSize?.height ?? 860, workAreaSize.height),
+            width: Math.min(initSize?.width ?? 1290, workAreaSize.width),
+            minHeight: MAIN_MIN_HEIGHT,
+            minWidth: MAIN_MIN_WIDTH,
+            show,
             webPreferences: {
                 preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,
                 nodeIntegration: true,
@@ -394,6 +411,7 @@ class WindowManager implements IWindowManager {
                 webviewTag: true,
             },
             frame: false,
+            roundedCorners: FRAMELESS_ROUNDED_CORNERS,
             icon: nativeImage.createFromPath(getLogoPath()),
         });
 
@@ -498,6 +516,7 @@ class WindowManager implements IWindowManager {
             maxHeight: LYRIC_MAX_HEIGHT,
             resizable: true,
             frame: false,
+            roundedCorners: FRAMELESS_ROUNDED_CORNERS,
             thickFrame: true,
             skipTaskbar: true,
             alwaysOnTop: appConfig.getConfigByKey('lyric.alwaysOnTop') ?? true,
@@ -638,6 +657,7 @@ class WindowManager implements IWindowManager {
             transparent: true,
             resizable: false,
             frame: false,
+            roundedCorners: FRAMELESS_ROUNDED_CORNERS,
             skipTaskbar: true,
             alwaysOnTop: true,
             icon: nativeImage.createFromPath(getLogoPath()),

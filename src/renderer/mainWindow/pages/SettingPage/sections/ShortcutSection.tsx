@@ -45,11 +45,16 @@ const ACTIONS: ShortCutAction[] = [
     'toggle-minimode',
 ];
 
+const IS_MAC = window.globalContext.platform === 'darwin';
+
 const KEY_DISPLAY_MAP: Record<string, string> = {
-    CmdOrCtrl: 'Ctrl',
+    // macOS 上 CmdOrCtrl 对应 Cmd，Alt 键名为 Option
+    CmdOrCtrl: IS_MAC ? 'Cmd' : 'Ctrl',
     Control: 'Ctrl',
-    Meta: 'Win',
+    Meta: IS_MAC ? 'Cmd' : 'Win',
+    Alt: IS_MAC ? 'Option' : 'Alt',
     ' ': 'Space',
+    '+': 'Plus',
     ArrowUp: '↑',
     ArrowDown: '↓',
     ArrowLeft: '←',
@@ -61,12 +66,8 @@ const KEY_DISPLAY_MAP: Record<string, string> = {
     Tab: 'Tab',
 };
 
-function formatKeyDisplay(accelerator: string): string {
-    if (!accelerator) return '';
-    return accelerator
-        .split('+')
-        .map((k) => KEY_DISPLAY_MAP[k] ?? k)
-        .join(' + ');
+function formatKeyDisplay(keys?: string[] | null): string {
+    return (keys ?? []).map((k) => KEY_DISPLAY_MAP[k] ?? k).join(' + ');
 }
 
 /**
@@ -102,8 +103,8 @@ export function ShortcutSection() {
             return {
                 action,
                 label: t(ACTION_LABEL_KEYS[action]),
-                local: formatKeyDisplay(binding?.local?.join('+') ?? ''),
-                global: formatKeyDisplay(binding?.global?.join('+') ?? ''),
+                local: formatKeyDisplay(binding?.local),
+                global: formatKeyDisplay(binding?.global),
             };
         });
     }, [shortcutsMap]);

@@ -208,13 +208,39 @@ class DatabaseInfra implements IDatabaseProvider {
                         ON local_music(platform, music_id);
                 `);
             },
-            // ─── v5 → v6: 按需补齐音频格式，不触发旧库全量解析 ───
+
+            // ─── v5 → v6: local_music 增加编码参数；codec 为 NULL 的已有歌曲由扫描补录 ───
             (db) => {
                 db.exec(`
-                    ALTER TABLE local_music ADD COLUMN audio_format TEXT;
-                    ALTER TABLE local_music ADD COLUMN audio_format_size INTEGER;
-                    ALTER TABLE local_music ADD COLUMN audio_format_mtime REAL;
+                    ALTER TABLE local_music ADD COLUMN codec TEXT;
+                    ALTER TABLE local_music ADD COLUMN lossless INTEGER;
+                    ALTER TABLE local_music ADD COLUMN bitrate INTEGER;
+                    ALTER TABLE local_music ADD COLUMN sample_rate INTEGER;
+                    ALTER TABLE local_music ADD COLUMN bits_per_sample INTEGER;
+                    ALTER TABLE local_music ADD COLUMN channels INTEGER;
                 `);
+            },
+
+            // ─── v6 → v7: 合并上游编码列与 fork 的原始格式缓存；两种 v6 都可升级 ───
+            (db) => {
+                const columns = db.pragma('table_info(local_music)') as Array<{ name: string }>;
+                const existing = new Set(columns.map(({ name }) => name));
+                const definitions = {
+                    codec: 'TEXT',
+                    lossless: 'INTEGER',
+                    bitrate: 'INTEGER',
+                    sample_rate: 'INTEGER',
+                    bits_per_sample: 'INTEGER',
+                    channels: 'INTEGER',
+                    audio_format: 'TEXT',
+                    audio_format_size: 'INTEGER',
+                    audio_format_mtime: 'REAL',
+                };
+                for (const [column, type] of Object.entries(definitions)) {
+                    if (!existing.has(column)) {
+                        db.exec(`ALTER TABLE local_music ADD COLUMN ${column} ${type}`);
+                    }
+                }
             },
         ];
 

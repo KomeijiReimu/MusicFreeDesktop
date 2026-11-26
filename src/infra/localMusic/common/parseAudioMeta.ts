@@ -5,7 +5,7 @@
  * 供 localPlugin（导入）和 metadataParser（扫描）共同使用。
  */
 
-import type { ICommonTagsResult, IPicture } from 'music-metadata';
+import type { ICommonTagsResult, IFormat, ILyricsTag, IPicture } from 'music-metadata';
 import fsp from 'fs/promises';
 import path from 'path';
 import type { IAudioFormat, MetadataValue } from '@appTypes/infra/localMusic';
@@ -40,6 +40,33 @@ export interface ParsedAudioMeta {
     artwork?: string;
     /** 原始歌词文本，仅在 skipLyrics 为 false 时可能有值 */
     rawLrc?: string;
+    /** 列表用的编码摘要，与原始 format 分开。 */
+    audio: IAudioFormat;
+}
+
+/** 编码短名：MP4 的 container 是 ftyp 品牌列表（如 M4A/isom/iso2），按编码区分 AAC / ALAC */
+function getCodecName({ container = '', codec = '' }: IFormat): string | undefined {
+    if (container === 'FLAC') return 'FLAC';
+    if (container === 'MPEG') return 'MP3';
+    if (container === 'WAVE') return 'WAV';
+    if (codec.startsWith('Vorbis')) return 'Vorbis';
+    if (container.startsWith('ADTS')) return 'AAC';
+    if (container === 'ASF/audio') return 'WMA';
+    if (container.startsWith("Monkey's Audio")) return 'APE';
+    if (codec === 'ALAC') return 'ALAC';
+    if (codec.startsWith('MPEG-4/')) return 'AAC';
+    return codec || container || undefined;
+}
+
+function getAudioFormat(format: IFormat): IAudioFormat {
+    return {
+        codec: getCodecName(format),
+        lossless: format.lossless,
+        bitrate: format.bitrate ? Math.round(format.bitrate) : undefined,
+        sampleRate: format.sampleRate,
+        bitsPerSample: format.bitsPerSample,
+        channels: format.numberOfChannels,
+    };
 }
 
 interface CacheEntry {
@@ -99,36 +126,66 @@ function serializableTags(value: unknown): MetadataValue {
 }
 
 function getB64Picture(picture: IPicture): string {
-    return `data:${picture.format};base64,${Buffer.from(picture.data).toString('base64')}`;
+    const { buffer, byteOffset, byteLength } = picture.data;
+    return `data:${picture.format};base64,${Buffer.from(buffer, byteOffset, byteLength).toString('base64')}`;
+}
+
+/** GB2312 解码后允许出现的非 ASCII 字符：汉字与中文标点 */
+const GB2312_NON_ASCII_REG = /^[\u00b7\u2010-\u2027\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]*$/;
+
+/**
+ * 按字节结构判断 latin1 字符串（即原始字节）是否为 GB2312 编码的中文：
+ * 高位字节必须两两成对且落在 GB2312 区段内。latin1 文本中的重音字母多为单个高位字节，不满足该结构。
+ */
+function hasGb2312Structure(value: string): boolean {
+    let hasHighByte = false;
+    for (let i = 0; i < value.length; i++) {
+        const lead = value.charCodeAt(i);
+        if (lead < 0x80) continue;
+        const trail = value.charCodeAt(i + 1);
+        if (lead < 0xa1 || lead > 0xf7 || !(trail >= 0xa1 && trail <= 0xfe)) return false;
+        hasHighByte = true;
+        i++;
+    }
+    return hasHighByte;
 }
 
 /**
  * 检测并修正 CJK 元数据中的编码问题。
  * 部分音频文件的标签使用 GB2312 等编码写入，但 music-metadata 按 latin1 解析，
  * 导致标题/艺术家/专辑字段乱码，需要检测后重新解码。
+ * 单个字段太短时 jschardet 容易误判（如三个字的歌手名），因此合并检测；
+ * 仍未识别时按 GB2312 的字节结构判断，且解码结果必须全是汉字或中文标点。
  */
 async function fixCJKEncoding(common: ICommonTagsResult): Promise<void> {
-    const testFields = [common.title, common.artist, common.album];
-    if (testFields.every((f) => !f)) return;
+    const fields = [common.title, common.artist, common.album].filter((f): f is string => !!f);
+    if (fields.length === 0) return;
 
     const jschardet = await import('jschardet');
-    let bestEncoding: string | null = null;
-    let bestConfidence = 0;
+    const iconv = await import('iconv-lite');
+    const toBytes = (value: string) => Buffer.from(value, 'latin1');
 
-    for (const field of testFields) {
-        if (!field) continue;
-        const result = jschardet.detect(field, { minimumThreshold: 0.4 });
-        if (result.confidence > bestConfidence) {
-            bestConfidence = result.confidence;
-            bestEncoding = result.encoding;
-        }
-        if (bestConfidence > 0.9) break;
+    let bestEncoding: string | null = jschardet.detect(fields.join(' '), {
+        minimumThreshold: 0.4,
+    }).encoding;
+
+    if (!bestEncoding || !SPECIAL_ENCODINGS.has(bestEncoding)) {
+        const highByteFields = fields.filter((f) => /[\x80-\xff]/.test(f));
+        const isGb2312 =
+            highByteFields.length > 0 &&
+            highByteFields.every(
+                (f) =>
+                    hasGb2312Structure(f) &&
+                    GB2312_NON_ASCII_REG.test(
+                        iconv.decode(toBytes(f), 'GB2312').replace(/[\x20-\x7e]/g, ''),
+                    ),
+            );
+        if (!isGb2312) return;
+        bestEncoding = 'GB2312';
     }
 
-    if (!bestEncoding || !SPECIAL_ENCODINGS.has(bestEncoding)) return;
-
-    const iconv = await import('iconv-lite');
-    const decode = (value: string) => iconv.decode(Buffer.from(value, 'latin1'), bestEncoding!);
+    const encoding = bestEncoding;
+    const decode = (value: string) => iconv.decode(toBytes(value), encoding);
 
     if (common.title) common.title = decode(common.title);
     if (common.artist) common.artist = decode(common.artist);
@@ -136,7 +193,28 @@ async function fixCJKEncoding(common: ICommonTagsResult): Promise<void> {
     if (common.lyrics) {
         for (const lyric of common.lyrics) {
             if (lyric.text) lyric.text = decode(lyric.text);
+            for (const line of lyric.syncText ?? []) {
+                line.text = decode(line.text);
+            }
         }
+    }
+}
+
+/** 毫秒 → [mm:ss.xxx] */
+function formatLrcTime(ms: number): string {
+    const min = String(Math.floor(ms / 60000)).padStart(2, '0');
+    const sec = ((ms % 60000) / 1000).toFixed(3).padStart(6, '0');
+    return `[${min}:${sec}]`;
+}
+
+/** 只解析编码参数：不读封面，不逐帧计算时长。解析失败时返回 undefined */
+export async function parseAudioFormat(filePath: string): Promise<IAudioFormat | undefined> {
+    try {
+        const { parseFile } = await import('music-metadata');
+        const metadata = await parseFile(filePath, { skipCovers: true });
+        return metadata.format ? getAudioFormat(metadata.format) : undefined;
+    } catch {
+        return undefined;
     }
 }
 
@@ -186,7 +264,7 @@ export async function parseAudioMeta(
     }
 
     const promise: Promise<ParsedAudioMeta> = (async (): Promise<ParsedAudioMeta> => {
-        const { parseFile } = await import('music-metadata');
+        const { parseFile, TimestampFormat } = await import('music-metadata');
         const metadata = await parseFile(normalized, {
             duration,
             skipCovers,
@@ -211,6 +289,7 @@ export async function parseAudioMeta(
                 numberOfChannels,
                 duration: metadata.format.duration,
             },
+            audio: getAudioFormat(metadata.format),
             common: includeDetails
                 ? (serializableTags(common) as Record<string, MetadataValue>)
                 : {},
@@ -229,12 +308,23 @@ export async function parseAudioMeta(
         }
 
         if (!skipLyrics && common.lyrics?.length) {
-            const lrc = common.lyrics.map((l) => l.text ?? '').join('');
+            // music-metadata 会把 LRC 格式的歌词标签解析为 syncText，并去掉 text 中的时间戳
+            const toLrc = (lyric: ILyricsTag) =>
+                lyric.timeStampFormat === TimestampFormat.milliseconds &&
+                lyric.syncText?.length &&
+                lyric.syncText.every((line) => line.timestamp !== undefined)
+                    ? lyric.syncText
+                          .map((line) => `${formatLrcTime(line.timestamp!)}${line.text}`)
+                          .join('\n')
+                    : (lyric.text ?? '');
+            const lrc = common.lyrics.map(toLrc).join('');
             if (lrc) result.rawLrc = lrc;
         }
 
         // 只保留转换后的轻量标签；原始 Buffer 不进入缓存。
-        const bytes = Buffer.byteLength(JSON.stringify(result));
+        const bytes =
+            (result.artwork?.length ?? 0) +
+            Buffer.byteLength(JSON.stringify({ ...result, artwork: undefined }));
         if (bytes <= CACHE_BYTES && inflight.get(key)?.promise === promise) {
             while (cache.size >= CACHE_ENTRIES || cacheBytes + bytes > CACHE_BYTES) {
                 const oldest = cache.entries().next().value!;

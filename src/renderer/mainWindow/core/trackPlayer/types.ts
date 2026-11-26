@@ -24,6 +24,8 @@ export interface ICurrentLyric {
 
 export interface IPlayOptions {
     restartOnSameMedia?: boolean;
+    /** 调用方已持有的完整条目；入队写入尚未落库时代替数据库查询结果 */
+    musicItem?: IMusic.IMusicItem;
 }
 
 /** 仅保存媒体 key，不持久化数据库位置或修改用户歌单顺序。 */

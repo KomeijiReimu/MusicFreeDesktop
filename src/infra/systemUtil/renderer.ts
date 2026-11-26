@@ -18,6 +18,8 @@ interface IMod {
         getCacheSize(): Promise<number>;
         clearCache(): void;
         checkUpdate(): Promise<IUpdateInfo>;
+        takeOpenedFiles(): Promise<string[]>;
+        onOpenFiles(callback: (paths: string[]) => void): void;
     };
     window: {
         minimizeWindow(skipTaskBar?: boolean): void;
@@ -30,6 +32,7 @@ interface IMod {
         enterMinimode(): void;
         exitMinimode(): void;
         toggleMinimode(): void;
+        centerWindowHorizontally(): Promise<{ x: number; y: number } | null>;
     };
     shell: {
         openExternal(url: string): void;
@@ -71,6 +74,14 @@ class SystemUtilRenderer {
     /** 检查应用更新 */
     public checkUpdate(): Promise<IUpdateInfo> {
         return mod.app.checkUpdate();
+    }
+
+    /** 订阅系统「打开方式」传入的文件，并取走订阅前暂存的文件 */
+    public receiveOpenedFiles(callback: (paths: string[]) => void): void {
+        mod.app.onOpenFiles(callback);
+        mod.app.takeOpenedFiles().then((paths) => {
+            if (paths.length > 0) callback(paths);
+        });
     }
 
     // ─── Window ───
@@ -123,6 +134,11 @@ class SystemUtilRenderer {
     /** 切换迷你模式 */
     public toggleMinimode(): void {
         mod.window.toggleMinimode();
+    }
+
+    /** 当前窗口在所在显示器内水平居中，返回新位置 */
+    public centerWindowHorizontally(): Promise<{ x: number; y: number } | null> {
+        return mod.window.centerWindowHorizontally();
     }
 
     // ─── Shell ───

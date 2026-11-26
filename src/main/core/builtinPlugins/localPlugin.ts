@@ -5,15 +5,24 @@ import { parseAudioMeta } from '@infra/localMusic/common/parseAudioMeta';
 import { addFileScheme, toLocalMusicItem } from '@infra/localMusic/main/localMusicItem';
 
 /**
- * 解析单个本地音乐文件的元数据
+ * 解析单个本地音乐文件的元数据。
+ * 默认不带封面：封面转成 data URL 后会随条目经 IPC 传递并写入播放队列和歌单，
+ * 播放时由 getMusicInfo 按需补上。
  */
-async function parseLocalMusicItem(filePath: string): Promise<IMusic.IMusicItem> {
-    const meta = await parseAudioMeta(filePath, { duration: true });
-    return toLocalMusicItem(filePath, meta);
+async function parseLocalMusicItem(
+    filePath: string,
+    withCover = false,
+): Promise<IMusic.IMusicItem> {
+    const meta = await parseAudioMeta(filePath, { duration: true, skipCovers: !withCover });
+    const item = toLocalMusicItem(filePath, meta);
+    // 更完整的缓存命中也不能把封面带入导入结果。
+    if (!withCover) delete item.artwork;
+    return item;
 }
 
 /**
- * 解析文件夹中所有支持格式的本地音乐文件（并发限制为 10）
+ * 解析文件夹中所有支持格式的本地音乐文件（并发限制为 10）。
+ * 只读取第一首的封面，作为导入歌单的默认封面。
  */
 async function parseLocalMusicItemFolder(folderPath: string): Promise<IMusic.IMusicItem[]> {
     const stat = await fsp.stat(folderPath);
@@ -25,7 +34,7 @@ async function parseLocalMusicItemFolder(folderPath: string): Promise<IMusic.IMu
     const { default: PQueue } = await import('p-queue');
     const queue = new PQueue({ concurrency: 10 });
     return queue.addAll(
-        musicFiles.map((f) => () => parseLocalMusicItem(path.resolve(folderPath, f))),
+        musicFiles.map((f, i) => () => parseLocalMusicItem(path.resolve(folderPath, f), i === 0)),
     );
 }
 

@@ -13,6 +13,7 @@ import type {
     ILocalMusicMetadata,
     ILocalMusicImportResult,
     ILocalMusicDirectoriesResult,
+    ILocalMusicTagWriteResult,
     IScanFolder,
     IScanProgress,
     IScanResult,
@@ -38,7 +39,8 @@ interface IMod {
     updateMusicItemMetadata(
         filePath: string,
         meta: { title: string; artist: string; album: string },
-    ): Promise<{ fileTagWritten: boolean; tagWarning: string | null }>;
+    ): Promise<ILocalMusicTagWriteResult>;
+    canWriteTags(filePath: string): Promise<boolean>;
 }
 
 const mod = window[CONTEXT_BRIDGE_KEY as any] as unknown as IMod;
@@ -98,14 +100,18 @@ class LocalMusicRenderer {
      * 仅对 platform === LOCAL_PLUGIN_NAME 的歌曲有效。
      * 修改后会触发 LIBRARY_CHANGED 广播，UI 自动刷新。
      *
-     * @returns fileTagWritten — 是否成功写入了文件标签
-     * @returns tagWarning — 文件格式不支持写入标签时的提示信息
+     * @returns 文件标签写入结果；失败原因不影响数据库展示标签的保存。
      */
     public updateMusicItemMetadata(
         filePath: string,
         meta: { title: string; artist: string; album: string },
-    ): Promise<{ fileTagWritten: boolean; tagWarning: string | null }> {
+    ): Promise<ILocalMusicTagWriteResult> {
         return mod.updateMusicItemMetadata(filePath, meta);
+    }
+
+    /** 该文件能否写入标签（不能时修改只保存到数据库） */
+    public canWriteTags(filePath: string): Promise<boolean> {
+        return mod.canWriteTags(filePath);
     }
 
     // ─── 扫描文件夹管理 ───

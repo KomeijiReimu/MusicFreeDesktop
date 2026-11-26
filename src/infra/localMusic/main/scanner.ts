@@ -8,7 +8,12 @@
 
 import fsp from 'fs/promises';
 import path from 'path';
-import type { IFileInfo, IDiffResult, IScanFailure } from '@appTypes/infra/localMusic';
+import type {
+    IFileInfo,
+    IDiffResult,
+    IDiscoverResult,
+    IScanFailure,
+} from '@appTypes/infra/localMusic';
 import { SUPPORTED_AUDIO_EXTS } from '@common/constant';
 
 /**
@@ -27,71 +32,71 @@ function isExcluded(dir: string, normalizedExcluded: string[]): boolean {
 /**
  * 递归发现所有音频文件 + stat。
  * 异步 I/O，不阻塞事件循环。
+ * 读取失败的目录记入 unreadableDirs，diff 时据此保留其下的已有记录。
  */
 export async function discoverAudioFiles(
     dir: string,
     excludedPaths: string[],
-): Promise<IFileInfo[]> {
+): Promise<IDiscoverResult> {
     const normalizedExcluded = excludedPaths.map((ep) => path.normalize(ep).toLowerCase());
-    return discoverRecursive(dir, normalizedExcluded);
+    const result: IDiscoverResult = {
+        files: [],
+        unreadableDirs: [],
+        unreadableFiles: [],
+        failures: [],
+    };
+    await discoverRecursive(dir, normalizedExcluded, result);
+    return result;
 }
 
-/** 导入保留可访问的文件，同时报告失败目录；库扫描仍沿用 fail-fast 语义。 */
+/** 导入保留可访问的文件，同时报告失败的路径。 */
 export async function discoverAudioFilesForImport(
     dir: string,
 ): Promise<{ files: IFileInfo[]; failures: IScanFailure[] }> {
-    const failures: IScanFailure[] = [];
-    const files = await discoverRecursive(dir, [], failures);
+    const { files, failures } = await discoverAudioFiles(dir, []);
     return { files, failures };
 }
 
 async function discoverRecursive(
     dir: string,
     normalizedExcluded: string[],
-    failures?: IScanFailure[],
-): Promise<IFileInfo[]> {
-    const results: IFileInfo[] = [];
-
-    // 发现阶段失败须中止 diff，不能把不可访问的目录误认为空目录并删除库记录。
+    result: IDiscoverResult,
+): Promise<void> {
     let entries;
     try {
         entries = await fsp.readdir(dir, { withFileTypes: true });
     } catch (error) {
-        if (!failures) throw error;
-        failures.push({
+        result.unreadableDirs.push(dir);
+        result.failures.push({
             filePath: dir,
             reason: error instanceof Error ? error.message : String(error),
         });
-        return results;
+        return;
     }
 
     for (const entry of entries) {
         const fullPath = path.join(dir, entry.name);
         if (entry.isDirectory()) {
             if (isExcluded(fullPath, normalizedExcluded)) continue;
-            const sub = await discoverRecursive(fullPath, normalizedExcluded, failures);
-            for (const item of sub) {
-                results.push(item);
-            }
+            await discoverRecursive(fullPath, normalizedExcluded, result);
         } else if (SUPPORTED_AUDIO_EXTS.has(path.extname(entry.name).toLowerCase())) {
             try {
                 const stat = await fsp.stat(fullPath);
                 if (!stat.isFile()) continue;
-                results.push({
+                result.files.push({
                     filePath: fullPath,
                     size: stat.size,
                     mtime: stat.mtimeMs,
                 });
             } catch (error) {
-                if (!failures) throw error;
-                failures.push({
+                result.unreadableFiles.push(fullPath);
+                result.failures.push({
                     filePath: fullPath,
                     reason: error instanceof Error ? error.message : String(error),
                 });
             }
         }
     }
-    return results;
 }
 
 /**
@@ -99,8 +104,8 @@ async function discoverRecursive(
  *
  * - added:     磁盘有，DB 无
  * - changed:   磁盘有，DB 有，但 mtime 或 size 不同
- * - removed:   DB 有，磁盘无
- * - unchanged: 都有且 mtime + size 一致
+ * - removed:   DB 有，磁盘无（读取失败的路径除外：无法确认文件已删除）
+ * - unchanged: 都有且 mtime + size 一致；其中 codec 为 NULL 的同时列入 missingFormat
  */
 export function diffWithDb(
     diskFiles: IFileInfo[],
@@ -108,13 +113,17 @@ export function diffWithDb(
         file_path: string;
         file_size: number | null;
         file_mtime: number | null;
+        codec: string | null;
     }>,
+    unreadableDirs: string[] = [],
+    unreadableFiles: string[] = [],
 ): IDiffResult {
     const dbMap = new Map(dbRows.map((r) => [r.file_path, r]));
     const diskSet = new Set(diskFiles.map((f) => f.filePath));
 
     const added: IFileInfo[] = [];
     const changed: IFileInfo[] = [];
+    const missingFormat: string[] = [];
     let unchanged = 0;
 
     for (const file of diskFiles) {
@@ -128,10 +137,28 @@ export function diffWithDb(
             changed.push(file);
         } else {
             unchanged++;
+            if (existing.codec === null) missingFormat.push(file.filePath);
         }
     }
 
-    const removed = dbRows.filter((r) => !diskSet.has(r.file_path)).map((r) => r.file_path);
+    const isUnderUnreadableDir = (filePath: string) =>
+        unreadableDirs.some((dir) => {
+            const relative = path.relative(dir, filePath);
+            return (
+                relative !== '..' &&
+                !relative.startsWith('..' + path.sep) &&
+                !path.isAbsolute(relative)
+            );
+        });
+    const unreadableFileSet = new Set(unreadableFiles);
+    const removed = dbRows
+        .filter(
+            (r) =>
+                !diskSet.has(r.file_path) &&
+                !unreadableFileSet.has(r.file_path) &&
+                !isUnderUnreadableDir(r.file_path),
+        )
+        .map((r) => r.file_path);
 
-    return { added, changed, removed, unchanged };
+    return { added, changed, removed, unchanged, missingFormat };
 }

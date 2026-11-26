@@ -3,7 +3,7 @@
  *
  * 职责：
  * - 单个文件的 HTTP 流式下载（支持断点续传）
- * - 从 Content-Type 推断文件扩展名
+ * - 推断文件扩展名（按文件内容识别，其次 Content-Type）
  * - 下载速度计算
  */
 import fs from 'fs';
@@ -29,6 +29,27 @@ const MIME_TO_EXT: Record<string, string> = {
     'audio/x-wav': '.wav',
 };
 
+/** 按文件内容识别音频格式对应的扩展名；无法识别时返回 null */
+async function detectAudioExt(filePath: string): Promise<string | null> {
+    try {
+        const { parseFile } = await import('music-metadata');
+        const { format } = await parseFile(filePath, { skipCovers: true, duration: false });
+        const container = format.container ?? '';
+        const codec = format.codec ?? '';
+        if (container === 'FLAC') return '.flac';
+        if (container === 'MPEG') return '.mp3';
+        if (container === 'WAVE') return '.wav';
+        if (container === 'Ogg') return codec === 'Opus' ? '.opus' : '.ogg';
+        if (container.startsWith('ADTS')) return '.aac';
+        if (container.startsWith('EBML')) return '.webm';
+        // MP4 的 container 是 ftyp 品牌列表（如 M4A/isom/iso2），按编码判断
+        if (codec.startsWith('MPEG-4/') || codec === 'ALAC') return '.m4a';
+    } catch {
+        /* 无法解析时交给 Content-Type 判断 */
+    }
+    return null;
+}
+
 export class DownloadTask {
     public task: IDownloadTask;
     public speed = 0;
@@ -48,7 +69,7 @@ export class DownloadTask {
      */
     async execute(
         onProgress: (downloadedBytes: number, totalBytes: number, speed: number) => void,
-        onCompleted: () => void,
+        onCompleted: () => void | Promise<void>,
         onError: (err: Error) => void,
     ): Promise<void> {
         try {
@@ -136,15 +157,24 @@ export class DownloadTask {
                 dataStream.on('error', reject);
             });
 
-            // 7. 推断文件扩展名（从 Content-Type，兜底 .mp3）
-            const contentType = String(response.headers['content-type'] ?? '');
-            const finalPath = await this.resolveFinalPath(contentType);
+            // 7. 推断文件扩展名：Content-Type 不可靠，优先按文件内容识别，兜底 .mp3
+            const mime = String(response.headers['content-type'] ?? '')
+                .split(';')[0]
+                .trim()
+                .toLowerCase();
+            const ext = (await detectAudioExt(this.task.tempPath!)) ?? MIME_TO_EXT[mime] ?? '.mp3';
+            const finalPath = await this.claimFinalPath(ext);
 
-            // 8. 下载完成 → rename 临时文件
-            await fsp.rename(this.task.tempPath!, finalPath);
+            // 8. 下载完成 → rename 临时文件（覆盖本任务占位的空文件）
+            try {
+                await fsp.rename(this.task.tempPath!, finalPath);
+            } catch (err) {
+                await fsp.unlink(finalPath).catch(() => {});
+                throw err;
+            }
             this.task.filePath = finalPath;
 
-            onCompleted();
+            await onCompleted();
         } catch (err: any) {
             if (axios.isCancel(err)) return;
             onError(err);
@@ -167,30 +197,19 @@ export class DownloadTask {
     }
 
     /**
-     * 从 Content-Type 推断文件扩展名，兜底 .mp3。
-     * filePath 不含扩展名（由 buildFileName 生成），此处追加推断的扩展名。
-     * 若目标路径已存在文件，自动追加数字后缀避免覆盖。
+     * filePath 不含扩展名（由 buildFileName 生成），此处追加扩展名，并以独占方式创建空文件占住该路径。
+     * 目标已存在（含其他任务刚占住的同名路径）时追加数字后缀，同名下载并行完成也不会互相覆盖。
      */
-    private async resolveFinalPath(contentType: string): Promise<string> {
-        const mime = contentType.split(';')[0].trim().toLowerCase();
-        const ext = MIME_TO_EXT[mime] ?? '.mp3';
+    private async claimFinalPath(ext: string): Promise<string> {
         const base = this.task.filePath!;
-        let candidate = base + ext;
-
-        // 避免覆盖已有文件
-        let suffix = 1;
-        while (true) {
+        for (let suffix = 0; ; suffix++) {
+            const candidate = suffix === 0 ? base + ext : `${base} (${suffix})${ext}`;
             try {
-                await fsp.access(candidate);
-                // 文件存在，尝试下一个后缀
-                candidate = `${base} (${suffix})${ext}`;
-                suffix++;
+                await (await fsp.open(candidate, 'wx')).close();
+                return candidate;
             } catch (err: any) {
-                if (err?.code === 'ENOENT') break;
-                throw err; // 权限不足等 I/O 错误向上抛出
+                if (err?.code !== 'EEXIST') throw err; // 权限不足等 I/O 错误向上抛出
             }
         }
-
-        return candidate;
     }
 }

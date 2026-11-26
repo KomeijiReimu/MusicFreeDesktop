@@ -7,6 +7,7 @@
  */
 
 import { contextBridge, ipcRenderer } from 'electron';
+import type { ILocalMusicTagWriteResult } from '@appTypes/infra/localMusic';
 import { IPC, CONTEXT_BRIDGE_KEY } from './common/constant';
 
 const mod = {
@@ -47,8 +48,10 @@ const mod = {
     updateMusicItemMetadata: (
         filePath: string,
         meta: { title: string; artist: string; album: string },
-    ): Promise<{ fileTagWritten: boolean; tagWarning: string | null }> =>
+    ): Promise<ILocalMusicTagWriteResult> =>
         ipcRenderer.invoke(IPC.UPDATE_MUSIC_ITEM, filePath, meta),
+    canWriteTags: (filePath: string): Promise<boolean> =>
+        ipcRenderer.invoke(IPC.CAN_WRITE_TAGS, filePath),
 };
 
 contextBridge.exposeInMainWorld(CONTEXT_BRIDGE_KEY, mod);

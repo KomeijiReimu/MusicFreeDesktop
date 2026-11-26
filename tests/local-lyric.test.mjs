@@ -50,6 +50,8 @@ function adapterHarness() {
         parsed: [],
         pluginCalls: [],
         remoteCalls: [],
+        dbLookups: [],
+        metaWrites: [],
         embedded: lyric('embedded'),
         plugin: lyric('plugin'),
     };
@@ -87,14 +89,19 @@ function adapterHarness() {
             { musicItem: item, source },
             async (params) => {
                 env.pluginCalls.push(params);
-                return env.plugin;
+                return env.getPluginLyric ? env.getPluginLyric(params) : env.plugin;
             },
             {
                 getDownloadData: () => env.download,
                 getAssociatedLyric: () => env.associated,
-                setMeta: () => assert.fail('explicit reads must not change associations'),
+                setMeta: (...args) => env.metaWrites.push(args),
             },
-            { getRawMusicItem: () => env.rawItem },
+            {
+                getRawMusicItem: (...args) => {
+                    env.dbLookups.push(args);
+                    return env.rawItem;
+                },
+            },
         );
     return env;
 }
@@ -130,12 +137,62 @@ test('file extensions retain priority and -tr matching; missing explicit source 
     assert.equal(await env.get('embedded', { platform: 'online', id: 'missing' }), null);
     assert.equal(env.pluginCalls.length, 0);
     assert.equal(env.remoteCalls.length, 0);
+    assert.equal(env.metaWrites.length, 0);
     for (const ext of ['.txt', '.LRC', '.lrc']) {
         env.files.set(`/music/song${ext}`, lyric(ext).rawLrc);
         env.files.set(`/music/song-tr${ext}`, lyric(`translation ${ext}`).rawLrc);
         assert.equal((await env.get('file')).rawLrc, lyric(ext).rawLrc);
         assert.equal((await env.get('file')).translation, lyric(`translation ${ext}`).rawLrc);
     }
+});
+
+test('auto hydrates slim plugin items after the association/raw fast paths and favors same-name LRC', async () => {
+    const env = adapterHarness();
+    const slim = { platform: 'another-plugin', id: 'song', title: 'Caller title', $slim: true };
+    env.rawItem = {
+        ...music,
+        ...lyric('stored embedded'),
+        pluginKey: 'needed by plugin',
+        lrc: 'https://lyrics.test/from-database',
+    };
+    env.associated = lyric('associated');
+    env.files.set('/music/song.lrc', lyric('same-name file').rawLrc);
+    assert.equal((await env.get('auto', slim)).rawLrc, lyric('associated').rawLrc);
+    env.associated = null;
+    assert.equal(
+        (await env.get('auto', { ...slim, ...lyric('supplied') })).rawLrc,
+        lyric('supplied').rawLrc,
+    );
+    assert.equal(env.dbLookups.length, 0);
+
+    assert.equal((await env.get('auto', slim)).rawLrc, lyric('same-name file').rawLrc);
+    assert.deepEqual(env.dbLookups, [[slim.platform, slim.id]]);
+    assert.equal(env.pluginCalls.length, 0);
+    env.files.clear();
+    assert.equal((await env.get('auto', slim)).rawLrc, lyric('plugin').rawLrc);
+    assert.equal(env.pluginCalls[0].platform, slim.platform);
+    assert.equal(env.pluginCalls[0].args[0].title, slim.title);
+    assert.equal(env.pluginCalls[0].args[0].pluginKey, env.rawItem.pluginKey);
+    assert.equal(env.pluginCalls[0].args[0].rawLrc, env.rawItem.rawLrc);
+
+    env.plugin = null;
+    assert.equal((await env.get('auto', slim)).rawLrc, lyric('remote').rawLrc);
+    assert.deepEqual(env.remoteCalls, [env.rawItem.lrc]);
+});
+
+test('auto can resolve an uncached association from a different plugin before hydrating the track', async () => {
+    const env = adapterHarness();
+    const linked = { platform: 'linked-plugin', id: 'other-song' };
+    env.associated = { musicItem: linked };
+    env.getPluginLyric = ({ platform, args }) => {
+        assert.equal(platform, linked.platform);
+        assert.equal(args[0], linked);
+        return { translation: lyric('only translation').rawLrc };
+    };
+    assert.equal((await env.get('auto')).rawLrc, lyric('only translation').rawLrc);
+    assert.equal(env.dbLookups.length, 0);
+    assert.equal(env.pluginCalls.length, 1);
+    assert.equal(env.metaWrites[0][2].associatedLyric.rawLrc, lyric('only translation').rawLrc);
 });
 
 test('download path works without local-library rows, then full localPath and slim raw fallback', async () => {
@@ -301,6 +358,29 @@ test('same-song overlapping getMeta cannot replace newer offset, association or 
     assert.equal(env.associated(), linked);
     assert.equal(env.current().parser.text, lyric('embedded').rawLrc);
     assert.equal(env.current().currentLrc.time, 45);
+});
+
+test('switching tracks immediately clears old lyrics, association and offset before metadata resolves', async () => {
+    const env = managerHarness();
+    env.meta = { localLyricSource: 'file', lyricOffset: 4, associatedLyric: { musicItem: music } };
+    await env.manager.fetchLyric(music);
+    assert.equal(env.current().parser.text, lyric('file').rawLrc);
+    assert.equal(env.associated(), music);
+
+    const meta = deferred();
+    env.mediaMeta.getMeta = () => meta.promise;
+    const next = { ...music, id: 'next' };
+    const pending = env.manager.fetchLyric(next);
+    assert.equal(env.current(), null);
+    assert.equal(env.associated(), null);
+    assert.equal(env.manager.getUserOffset(), 0);
+    env.manager.updatePosition(8);
+    assert.equal(env.current(), null);
+
+    meta.resolve({ localLyricSource: 'embedded', lyricOffset: 1 });
+    await pending;
+    assert.equal(env.current().parser.text, lyric('embedded').rawLrc);
+    assert.equal(env.manager.getUserOffset(), 1);
 });
 
 test('same-song lyric completion/error and reset invalidate the whole earlier async chain', async () => {

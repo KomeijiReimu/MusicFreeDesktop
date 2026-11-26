@@ -5,6 +5,8 @@ export const IPC = {
     GET_CACHE_SIZE: '@infra/system-util/get-cache-size',
     CLEAR_CACHE: '@infra/system-util/clear-cache',
     CHECK_UPDATE: '@infra/system-util/check-update',
+    TAKE_OPENED_FILES: '@infra/system-util/take-opened-files',
+    OPEN_FILES: '@infra/system-util/open-files',
 
     // ─── Window ───
     MINIMIZE_WINDOW: '@infra/system-util/minimize-window',
@@ -17,6 +19,7 @@ export const IPC = {
     ENTER_MINIMODE: '@infra/system-util/enter-minimode',
     EXIT_MINIMODE: '@infra/system-util/exit-minimode',
     TOGGLE_MINIMODE: '@infra/system-util/toggle-minimode',
+    CENTER_WINDOW_HORIZONTALLY: '@infra/system-util/center-window-horizontally',
 
     // ─── Shell ───
     OPEN_EXTERNAL: '@infra/system-util/open-external',

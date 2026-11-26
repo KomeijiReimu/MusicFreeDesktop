@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { Volume2, Volume1, VolumeX } from 'lucide-react';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import { useVolume } from '@renderer/mainWindow/core/trackPlayer/hooks';
+import { getSliderKeyValue } from '@renderer/common/sliderKeyboard';
 import { volumeMemory } from './volumeMemory';
 import './VolumePopover.scss';
 
@@ -22,6 +23,7 @@ function getVolumeIcon(volume: number) {
 
 /** 滚轮和方向键每次调节 2%。 */
 const VOLUME_STEP = 0.02;
+const KEYBOARD_LARGE_STEP = 0.2;
 
 /**
  * VolumePopover
@@ -141,25 +143,13 @@ const VolumePopover = memo(function VolumePopover() {
             return;
         }
 
-        let nextVolume: number;
-        switch (e.key) {
-            case 'ArrowUp':
-            case 'ArrowRight':
-                nextVolume = Math.min(1, volumeRef.current + VOLUME_STEP);
-                break;
-            case 'ArrowDown':
-            case 'ArrowLeft':
-                nextVolume = Math.max(0, volumeRef.current - VOLUME_STEP);
-                break;
-            case 'Home':
-                nextVolume = 0;
-                break;
-            case 'End':
-                nextVolume = 1;
-                break;
-            default:
-                return;
-        }
+        const nextVolume = getSliderKeyValue(e, volumeRef.current, {
+            min: 0,
+            max: 1,
+            step: VOLUME_STEP,
+            largeStep: KEYBOARD_LARGE_STEP,
+        });
+        if (nextVolume === null) return;
         e.preventDefault();
         e.stopPropagation();
         setOpen(true);

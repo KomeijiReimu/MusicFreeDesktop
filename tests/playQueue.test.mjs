@@ -28,6 +28,7 @@ function deferred() {
 function harness(random = () => 0) {
     const storage = new Map();
     const values = new Map();
+    const subscribers = new Map();
     const atoms = Object.fromEntries(
         [
             'musicQueueAtom',
@@ -44,8 +45,11 @@ function harness(random = () => 0) {
     );
     const store = {
         get: (key) => values.get(key),
-        set: (key, value) => values.set(key, value),
-        sub: () => {},
+        set(key, value) {
+            values.set(key, value);
+            subscribers.get(key)?.();
+        },
+        sub: (key, callback) => subscribers.set(key, callback),
     };
     const syncKV = {
         get: (key) => JSON.parse(storage.get(key) ?? 'null'),
@@ -62,6 +66,8 @@ function harness(random = () => 0) {
         config: new Map(),
         errors: [],
         requestedQualities: [],
+        requestedItems: [],
+        syncedState: [],
         audioInfoPaths: [],
         decodedUrls: [],
         mediaSource: { url: 'https://example.test/audio' },
@@ -82,7 +88,7 @@ function harness(random = () => 0) {
         '@infra/musicSheet/renderer': {
             __esModule: true,
             default: {
-                getRawMusicItem: async () => null,
+                getRawMusicItem: async (...args) => env.getRawMusicItem?.(...args) ?? null,
                 isFavoriteMusic: () => false,
                 subscribeFavoriteChange() {},
             },
@@ -100,8 +106,9 @@ function harness(random = () => 0) {
             },
             getPluginByPlatform: () => ({ hash: 'mock' }),
             adapters: {
-                getMediaSource: async ({ quality }) => {
+                getMediaSource: async ({ musicItem, quality }) => {
                     env.requestedQualities.push(quality);
+                    env.requestedItems.push(musicItem);
                     return env.mediaSource
                         ? { ...env.mediaSource, quality: env.mediaSource.quality ?? quality }
                         : null;
@@ -110,7 +117,7 @@ function harness(random = () => 0) {
         },
         '@infra/appConfig/renderer': {
             getConfigByKey: (key) => env.config.get(key),
-            onConfigUpdated() {},
+            onConfigUpdated: (callback) => (env.onConfigUpdated = callback),
         },
         '@infra/downloadManager/renderer': {
             isDownloaded: () => env.download,
@@ -131,7 +138,11 @@ function harness(random = () => 0) {
                 return env.audioFormat;
             },
         },
-        '@infra/appSync/renderer/main': { syncAppState() {}, onSubscribe() {}, onCommand() {} },
+        '@infra/appSync/renderer/main': {
+            syncAppState: (patch) => env.syncedState.push(patch),
+            onSubscribe() {},
+            onCommand() {},
+        },
         '../recentlyPlayed': { addToRecentlyPlayed: async () => {} },
         './audioController': { createAudioController: () => env.audio },
         './lyricManager': class {
@@ -190,19 +201,24 @@ function harness(random = () => 0) {
         const audio = Object.assign(new EventEmitter(), {
             hasSource: true,
             seeks: [],
+            position: 12,
             plays: 0,
             pauses: 0,
             sources: [],
             playerState: env.constants.PlayerState.Playing,
+            isPlayRequested: true,
             seekTo(seconds) {
                 this.seeks.push(seconds);
+                this.position = seconds;
             },
             play() {
                 this.plays++;
+                this.isPlayRequested = true;
                 this.playerState = env.constants.PlayerState.Playing;
             },
             pause() {
                 this.pauses++;
+                this.isPlayRequested = false;
                 this.playerState = env.constants.PlayerState.Paused;
                 this.emit('stateChange', this.playerState);
             },
@@ -436,6 +452,29 @@ test('TrackPlayer: Shuffle replacement targets the input song; removing current 
     assert.equal(env.store.get(env.atoms.currentMusicAtom), null);
 });
 
+test('TrackPlayer: full supplied item can play before the queue write reaches the database', async () => {
+    const env = harness();
+    const { player, audio } = env.player({ resolveSources: true });
+    const full = { ...c, url: 'https://example.test/c', pluginField: 'c-source' };
+    const lookup = [];
+    env.getRawMusicItem = (platform, id) => {
+        lookup.push(`${platform}:${id}`);
+        return null;
+    };
+    env.queue.setQueue([a, b], { playIndex: 0 });
+    env.queue.enterShuffle();
+    await player.playMusic(full);
+    assert.equal(env.queue.getCurrentMusic().id, 'c');
+    assert.equal(env.requestedItems[0], full);
+    assert.deepEqual(lookup, ['test:c']);
+    assert.equal(audio.sources.length, 1);
+
+    const replacement = { ...d, url: 'https://example.test/d', pluginField: 'd-source' };
+    await player.playMusicWithReplaceQueue([a, replacement], { startItem: replacement });
+    assert.equal(env.requestedItems[1], replacement);
+    assert.equal(env.queue.getCurrentMusic().id, 'd');
+});
+
 test('TrackPlayer: Random failures exclude the failed item and stop after three without retry loops', async () => {
     const env = harness();
     env.queue.setQueue([a, b, c], { playIndex: 0 });
@@ -561,6 +600,41 @@ test('Quality: setup uses saved online preference, then validated configured def
     }
 });
 
+test('Quality: changing the configured default affects subsequent tracks, not current source', async () => {
+    const env = harness();
+    env.config.set('playMusic.defaultQuality', 'standard');
+    env.db = [a, b];
+    const { player, audio } = env.player({ resolveSources: true });
+    await player.setup();
+    await player.playMusic(a);
+    assert.equal(env.requestedQualities.at(-1), 'standard');
+    env.onConfigUpdated({ 'playMusic.defaultQuality': 'super' });
+    assert.equal(env.store.get(env.atoms.qualityAtom), 'standard');
+    assert.equal(audio.sources.length, 1);
+    await player.playMusic(b);
+    assert.equal(env.requestedQualities.at(-1), 'super');
+    assert.equal(env.syncKV.get('player.currentQuality'), 'super');
+});
+
+test('AppSync: publish the upcoming lyric line and clear it with the current line', async () => {
+    const env = harness();
+    const { player } = env.player();
+    await player.setup();
+    assert.equal(env.syncedState.at(-1).nextLrc, null);
+    const lines = [0, 1].map((index) => ({ index, lrc: `line ${index}` }));
+    const parser = { getLyricItems: () => lines };
+    const setLyric = (lyric) => env.store.set(env.atoms.currentLyricAtom, lyric);
+    setLyric({ parser });
+    assert.equal(env.syncedState.at(-1).nextLrc, lines[0]);
+    setLyric({ parser, currentLrc: lines[0] });
+    assert.equal(env.syncedState.at(-1).nextLrc, lines[1]);
+    setLyric({ parser, currentLrc: lines[1] });
+    assert.equal(env.syncedState.at(-1).nextLrc, null);
+    setLyric(null);
+    assert.equal(env.syncedState.at(-1).currentLrc, null);
+    assert.equal(env.syncedState.at(-1).nextLrc, null);
+});
+
 test('Quality: restored local files cannot change online preference or reload via setQuality', async () => {
     const env = harness();
     env.db = [a];
@@ -653,12 +727,12 @@ test('Quality: online replacement uses the latest seek/pause state and commits m
     };
     const switching = player.setQuality('high');
     await started.promise;
-    env.store.set(env.atoms.progressAtom, { currentTime: 42, duration: 120 });
+    player.seekTo(42); // The DOM position may change before the next timeupdate event.
     player.pause();
     const sourceInfo = { isLocal: false };
     pending.resolve({ source: { url: 'mock:high', quality: 'high' }, sourceInfo });
     assert.equal(await switching, true);
-    assert.deepEqual(audio.seeks, [42]);
+    assert.deepEqual(audio.seeks, [42, 42]);
     assert.equal(audio.plays, 0);
     assert.equal(env.store.get(env.atoms.playerStateAtom), env.constants.PlayerState.Paused);
     assert.equal(env.store.get(env.atoms.sourceInfoAtom), sourceInfo);
@@ -692,13 +766,39 @@ test('Quality: stale switch success/failure cannot overwrite a newer local sourc
                 source: { url: 'mock:old', quality: 'high' },
                 sourceInfo: { isLocal: false },
             });
-        assert.equal(await switching, false);
+        assert.equal(await switching, null);
         assert.equal(audio.sources.length, 1);
         assert.equal(audio.sources[0].url, 'file:///music/new.flac');
         assert.equal(env.store.get(env.atoms.sourceInfoAtom), sourceInfo);
         assert.equal(env.store.get(env.atoms.playerStateAtom), state);
         assert.equal(env.syncKV.get('player.currentQuality'), 'standard');
     }
+});
+
+test('Quality: rapid switches commit and report only the newest quality choice', async () => {
+    const env = harness();
+    env.queue.setQueue([a], { playIndex: 0 });
+    const { player, audio } = env.player();
+    const highStarted = deferred();
+    const high = deferred();
+    player.resolveSource = async (_item, quality) => {
+        if (quality === 'high') {
+            highStarted.resolve();
+            return high.promise;
+        }
+        return { source: { url: `mock:${quality}`, quality }, sourceInfo: { isLocal: false } };
+    };
+    const older = player.setQuality('high');
+    await highStarted.promise;
+    assert.equal(await player.setQuality('super'), true);
+    high.resolve({ source: { url: 'mock:high', quality: 'high' }, sourceInfo: { isLocal: false } });
+    assert.equal(await older, null);
+    assert.deepEqual(
+        audio.sources.map((source) => source.url),
+        ['mock:super'],
+    );
+    assert.equal(env.store.get(env.atoms.qualityAtom), 'super');
+    assert.equal(env.syncKV.get('player.currentQuality'), 'super');
 });
 
 test('Quality: failed online resolution rolls back; selecting the current tier cancels a pending switch', async () => {
@@ -730,9 +830,40 @@ test('Quality: failed online resolution rolls back; selecting the current tier c
         source: { url: 'mock:cancelled', quality: 'high' },
         sourceInfo: { isLocal: false },
     });
-    assert.equal(await switching, false);
+    assert.equal(await switching, null);
     assert.equal(audio.sources.length, 0);
     assert.equal(env.syncKV.get('player.currentQuality'), 'standard');
+});
+
+test('Intent: resume reuses an unresolved request and applies the last queued seek', async () => {
+    const env = harness();
+    env.queue.setQueue([a], { playIndex: 0 });
+    const { player, audio } = env.player();
+    const started = deferred();
+    const pending = deferred();
+    let resolutions = 0;
+    audio.hasSource = false;
+    player.resolveSource = () => {
+        ++resolutions;
+        started.resolve();
+        return pending.promise;
+    };
+    const loading = player.playIndex(0);
+    await started.promise;
+    player.pause();
+    player.seekTo(15);
+    player.seekTo(28);
+    player.resume();
+    player.resume();
+    pending.resolve({
+        source: { url: 'mock:late', quality: 'standard' },
+        sourceInfo: { isLocal: false },
+    });
+    await loading;
+    assert.equal(resolutions, 1);
+    assert.equal(audio.sources.length, 1);
+    assert.equal(audio.plays, 1);
+    assert.deepEqual(audio.seeks, [28]);
 });
 
 test('Intent: pause survives late initial/continuation sources; explicit resume can play them', async () => {
@@ -791,10 +922,10 @@ test('Intent: pause cancels delayed error skip; a new explicit next still plays'
     assert.equal(audio.plays, 1);
 });
 
-test('AudioController: source-less pause notifies immediately; native errors make the source unusable', async () => {
-    const fetching = deferred();
-    const attached = deferred();
+test('AudioController: queue fetch seek/play, abort released source, preserve metadata, retry failures', async () => {
+    const requests = [];
     const audios = [];
+    const hlsSources = [];
     class AudioMock {
         constructor() {
             audios.push(this);
@@ -802,19 +933,23 @@ test('AudioController: source-less pause notifies immediately; native errors mak
             this.paused = true;
             this.error = null;
             this.plays = 0;
+            this.currentTime = 0;
+            this.readyState = 0;
+            this.duration = 100;
         }
         get src() {
             return this._src;
         }
         set src(value) {
             this._src = value;
-            if (value) attached.resolve(value);
         }
         removeAttribute() {
             this._src = '';
         }
         load() {
             this.error = null;
+            this.readyState = 0;
+            this.currentTime = 0;
         }
         pause() {
             this.paused = true;
@@ -826,10 +961,25 @@ test('AudioController: source-less pause notifies immediately; native errors mak
         }
     }
     class URLMock extends URL {
-        static createObjectURL() {
-            return 'blob:mock';
+        static createObjectURL(blob) {
+            return `blob:${blob.id}`;
         }
         static revokeObjectURL() {}
+    }
+    class HlsMock extends EventEmitter {
+        static Events = { ERROR: 'hls-error' };
+        static isSupported = () => true;
+        config = {};
+        attachMedia(audio) {
+            this.audio = audio;
+        }
+        loadSource(url) {
+            this.url = url;
+            hlsSources.push(this);
+        }
+        destroy() {
+            this.destroyed = true;
+        }
     }
     const { constants } = harness();
     const session = { playbackState: 'none', metadata: null };
@@ -849,7 +999,7 @@ test('AudioController: source-less pause notifies immediately; native errors mak
         exports,
         require: (name) => {
             if (name === 'eventemitter3') return EventEmitter;
-            if (name === 'hls.js') return class {};
+            if (name === 'hls.js') return HlsMock;
             if (name === '@common/constant') return constants;
             if (name === '@infra/requestForwarder/renderer') return { buildProxyUrl: (url) => url };
             throw new Error(`Unexpected audio dependency: ${name}`);
@@ -860,12 +1010,17 @@ test('AudioController: source-less pause notifies immediately; native errors mak
         HTMLMediaElement: { HAVE_METADATA: 1 },
         MediaMetadata: class {
             constructor(data) {
+                if (data.artwork) new URL(data.artwork[0].src);
                 Object.assign(this, data);
             }
         },
         navigator: { mediaSession: session },
         location: { href: 'app://player' },
-        fetch: () => fetching.promise,
+        fetch(url, { signal }) {
+            const request = deferred();
+            requests.push({ ...request, url, signal });
+            return request.promise;
+        },
     });
     const controller = exports.createAudioController();
     const audio = audios[0];
@@ -873,21 +1028,39 @@ test('AudioController: source-less pause notifies immediately; native errors mak
         errors = [];
     controller.on('stateChange', (state) => states.push(state));
     controller.on('error', (...args) => errors.push(args));
-    controller.updateMetadata(a);
-    controller.setTrackSource(
-        { url: 'https://example.test/audio', headers: { 'X-Test': 'mock' } },
-        a,
-    );
+    controller.updateMetadata({ ...a, artwork: 'https://[' });
+    assert.equal(session.metadata.title, a.title);
+    assert.equal(session.metadata.artwork, undefined);
+    controller.updateMetadata({ ...a, artwork: 'https://example.test/art.png' });
+    assert.equal(session.metadata.artwork[0].src, 'https://example.test/art.png');
+    const fetchTrack = (id) =>
+        controller.setTrackSource(
+            { url: `https://example.test/${id}`, headers: { 'X-Test': 'mock' } },
+            a,
+        );
+    const completeFetch = async (index, id) => {
+        requests[index].resolve({ ok: true, blob: async () => ({ id }) });
+        await new Promise(setImmediate);
+    };
+    fetchTrack('first');
     controller.play();
-    assert.equal(controller.hasSource, false);
+    assert.equal(controller.hasSource, true);
+    assert.equal(controller.isPlayRequested, true);
+    controller.seekTo(17);
+    controller.seekTo(34);
+    assert.equal(controller.position, 34);
     controller.pause();
     controller.pause();
     assert.deepEqual(states, [constants.PlayerState.Paused, constants.PlayerState.Paused]);
     assert.equal(session.playbackState, 'paused');
-    fetching.resolve({ ok: true, blob: async () => ({}) });
-    await attached.promise;
+    assert.equal(controller.isPlayRequested, false);
+    await completeFetch(0, 'first');
+    assert.equal(audio.src, 'blob:first');
+    audio.readyState = 1;
+    audio.onloadedmetadata();
     audio.oncanplay();
     assert.equal(audio.plays, 0);
+    assert.equal(audio.currentTime, 34);
     assert.equal(controller.hasSource, true);
     audio.error = { code: 3, message: 'Controlled decoding error' };
     audio.onerror({ type: 'error' });
@@ -896,6 +1069,51 @@ test('AudioController: source-less pause notifies immediately; native errors mak
     assert.equal(session.metadata.title, a.title);
     controller.play();
     assert.equal(audio.plays, 0);
-    controller.setTrackSource({ url: 'https://example.test/retry' }, a);
+
+    fetchTrack('released');
+    controller.play();
+    fetchTrack('retry');
+    assert.equal(requests[1].signal.aborted, true);
+    controller.play();
+    await completeFetch(1, 'released');
+    assert.equal(audio.src, '');
+    assert.equal(audio.plays, 0);
+    await completeFetch(2, 'retry');
+    assert.equal(audio.src, 'blob:retry');
+    assert.equal(audio.plays, 1);
+    assert.notEqual(controller.playerState, constants.PlayerState.Playing);
+    audio.onplaying();
+    assert.equal(controller.playerState, constants.PlayerState.Playing);
+
+    fetchTrack('http-error');
+    requests[3].resolve({ ok: false, status: 403, blob: () => assert.fail('unexpected blob') });
+    await new Promise(setImmediate);
+    assert.equal(controller.hasSource, false);
+    assert.match(errors.at(-1)[1].message, /HTTP 403/);
+
+    controller.setTrackSource({ url: 'https://example.test/old.m3u8' }, a);
+    assert.equal(controller.hasSource, true);
+    controller.play();
+    controller.seekTo(68);
+    controller.setTrackSource({ url: 'https://example.test/new.m3u8' }, a);
+    assert.equal(hlsSources[0].destroyed, true);
+    hlsSources[0].emit('hls-error', 'hls-error', { fatal: true });
+    assert.equal(errors.length, 2);
+    assert.equal(controller.position, 0);
+    controller.play();
+    controller.seekTo(23);
+    assert.equal(controller.isPlayRequested, true);
+    audio.src = 'blob:hls';
+    audio.readyState = 1;
+    audio.onloadedmetadata();
+    audio.oncanplay();
+    assert.equal(audio.currentTime, 23);
+    assert.equal(audio.plays, 2);
+    hlsSources[1].emit('hls-error', 'hls-error', { fatal: true });
+    audio.error = { code: 3 };
+    audio.onerror({ type: 'error' });
+    assert.equal(errors.length, 3);
+    assert.equal(controller.hasSource, false);
+    controller.setTrackSource({ url: 'https://example.test/direct' }, a);
     assert.equal(controller.hasSource, true);
 });

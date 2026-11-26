@@ -188,7 +188,7 @@ class DownloadManagerRenderer {
                 }
             }
 
-            // 终止任务的进度由任务记录提供，不再保留实时进度缓存。
+            // 清理已结束任务的进度缓存（失败任务重试时会从 0 重新下载，旧进度不能沿用）
             if (event.type === 'completed' || event.type === 'removed' || event.type === 'error') {
                 this.progressMap.delete(event.task.id);
             }

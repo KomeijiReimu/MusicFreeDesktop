@@ -23,6 +23,10 @@ import type {
 import { electronAcceleratorToTinykeys } from './common/accelerator';
 import { CONTEXT_BRIDGE_KEY } from './common/constant';
 
+/** 浏览器默认用空格激活的控件 */
+const SPACE_ACTIVATED_SELECTOR =
+    'button, summary, [role="button"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"]';
+
 // ─── Preload Bridge ───
 
 interface IMod {
@@ -42,6 +46,9 @@ class ShortCutRenderer {
 
     /** tinykeys 返回的取消绑定函数 */
     private unsubscribeLocal: (() => void) | null = null;
+
+    /** 当前焦点是否由鼠标 / 触摸点击产生 */
+    private focusedByPointer = false;
 
     /** 全局快捷键注册状态缓存 */
     private globalStatus: IGlobalShortCutRegistration[] = [];
@@ -63,6 +70,8 @@ class ShortCutRenderer {
 
         this.appConfig = deps.appConfig;
         this.appSync = deps.appSync;
+
+        this.trackFocusSource();
 
         // 初次绑定 local 快捷键
         this.applyLocalShortcuts();
@@ -105,6 +114,19 @@ class ShortCutRenderer {
 
     // ─── 内部逻辑 ───
 
+    /** 记录当前焦点是否由鼠标 / 触摸点击产生（Chromium 点击按钮会让按钮获得焦点） */
+    private trackFocusSource() {
+        let lastInputIsPointer = false;
+        const capture = { capture: true };
+        window.addEventListener('pointerdown', () => (lastInputIsPointer = true), capture);
+        window.addEventListener('keydown', () => (lastInputIsPointer = false), capture);
+        window.addEventListener(
+            'focusin',
+            () => (this.focusedByPointer = lastInputIsPointer),
+            capture,
+        );
+    }
+
     private handleConfigUpdated = (patch: IAppConfig) => {
         const relevantKeys: string[] = ['shortCut.enableLocal', 'shortCut.shortcuts'];
 
@@ -144,13 +166,14 @@ class ShortCutRenderer {
                 continue;
             }
 
-            const accelerator = binding.local.join('+');
-            if (!accelerator) {
+            const tinykeysCombination = electronAcceleratorToTinykeys(binding.local);
+            if (!tinykeysCombination) {
                 continue;
             }
 
-            const tinykeysCombination = electronAcceleratorToTinykeys(accelerator);
             keyBindings[tinykeysCombination] = (event) => {
+                // 已被控件处理（如滑块用方向键调节）的按键不再触发快捷键
+                if (event.defaultPrevented) return;
                 // 当焦点在输入型元素时，不拦截快捷键，避免阻止正常输入（如空格）
                 const target = event.target as HTMLElement | null;
                 if (target) {
@@ -160,6 +183,15 @@ class ShortCutRenderer {
                         tagName === 'TEXTAREA' ||
                         tagName === 'SELECT' ||
                         target.isContentEditable
+                    ) {
+                        return;
+                    }
+                    // 用键盘把焦点移到按钮等响应空格的控件上时让给控件；鼠标点击留下的焦点不算，
+                    // 下方 preventDefault 同时阻止该控件被空格激活
+                    if (
+                        event.key === ' ' &&
+                        !this.focusedByPointer &&
+                        target.closest(SPACE_ACTIVATED_SELECTOR)
                     ) {
                         return;
                     }

@@ -14,7 +14,11 @@ import {
     PinOff,
     AArrowUp,
     AArrowDown,
+    Languages,
+    AlignHorizontalJustifyCenter,
+    Rows2,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { cn } from '@common/cn';
 import { PlayerState } from '@common/constant';
 import appSyncAuxiliary, { useAppStatePartial } from '@infra/appSync/renderer/auxiliary';
@@ -74,6 +78,12 @@ function UnlockedToolbar({ visible }: { visible: boolean }) {
     const [fontSize] = useConfigValue('lyric.fontSize');
     const currentSize = fontSize ?? 54;
 
+    const { t } = useTranslation();
+    const [showTranslation] = useConfigValue('lyric.showTranslation');
+    const isTranslationOn = showTranslation ?? true;
+    const [doubleLine] = useConfigValue('lyric.doubleLine');
+    const isDoubleLine = doubleLine ?? false;
+
     return (
         <div className={cn('lyric-toolbar', visible && 'is-visible')}>
             {/* ── 置顶 ── */}
@@ -111,6 +121,45 @@ function UnlockedToolbar({ visible }: { visible: boolean }) {
                 }}
             >
                 <AArrowUp size={16} />
+            </button>
+
+            {/* ── 水平居中 ── */}
+            <button
+                className="lyric-toolbar__btn"
+                type="button"
+                title={t('lyric.center_horizontally')}
+                onClick={async () => {
+                    const position = await systemUtil.centerWindowHorizontally();
+                    if (position) {
+                        appConfig.setConfig({ 'private.lyricWindowPosition': position });
+                    }
+                }}
+            >
+                <AlignHorizontalJustifyCenter size={16} />
+            </button>
+
+            {/* ── 双行 ── */}
+            <button
+                className={cn('lyric-toolbar__btn', isDoubleLine && 'is-active')}
+                type="button"
+                title={t('lyric.double_line')}
+                onClick={() => {
+                    appConfig.setConfig({ 'lyric.doubleLine': !isDoubleLine });
+                }}
+            >
+                <Rows2 size={16} />
+            </button>
+
+            {/* ── 翻译 ── */}
+            <button
+                className={cn('lyric-toolbar__btn', isTranslationOn && 'is-active')}
+                type="button"
+                title={t(isTranslationOn ? 'lyric.hide_translation' : 'lyric.show_translation')}
+                onClick={() => {
+                    appConfig.setConfig({ 'lyric.showTranslation': !isTranslationOn });
+                }}
+            >
+                <Languages size={16} />
             </button>
 
             <span className="lyric-toolbar__sep" />

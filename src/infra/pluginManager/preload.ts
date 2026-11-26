@@ -16,6 +16,7 @@ import type {
     IGetMediaSourceResult,
     IPluginCacheData,
     IPluginMetaAll,
+    IPluginUpdateResult,
 } from '@appTypes/infra/pluginManager';
 import {
     IPC_CALL_PLUGIN_METHOD,
@@ -23,6 +24,7 @@ import {
     IPC_UNINSTALL_PLUGIN,
     IPC_UPDATE_PLUGIN,
     IPC_UPDATE_ALL_PLUGINS,
+    IPC_UNINSTALL_ALL_PLUGINS,
     IPC_GET_ALL_PLUGINS,
     IPC_SET_PLUGIN_META,
     IPC_BATCH_SET_PLUGIN_META,
@@ -67,12 +69,16 @@ async function uninstallPlugin(hash: string): Promise<{ success: boolean; messag
     return ipcRenderer.invoke(IPC_UNINSTALL_PLUGIN, hash);
 }
 
-async function updatePlugin(hash: string): Promise<{ success: boolean; message?: string }> {
+async function updatePlugin(hash: string): Promise<IPluginUpdateResult> {
     return ipcRenderer.invoke(IPC_UPDATE_PLUGIN, hash);
 }
 
 async function updateAllPlugins(): Promise<{ updated: number; failed: number }> {
     return ipcRenderer.invoke(IPC_UPDATE_ALL_PLUGINS);
+}
+
+async function uninstallAllPlugins(): Promise<number> {
+    return ipcRenderer.invoke(IPC_UNINSTALL_ALL_PLUGINS);
 }
 
 async function getAllPlugins(): Promise<IPlugin.IPluginDelegate[]> {
@@ -141,6 +147,7 @@ const mod = {
     uninstallPlugin,
     updatePlugin,
     updateAllPlugins,
+    uninstallAllPlugins,
     getAllPlugins,
     setPluginMeta,
     batchSetPluginMeta,

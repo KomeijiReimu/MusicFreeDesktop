@@ -14,10 +14,12 @@ interface _IAppConfig {
     'normal.maxHistoryLength': number;
     'normal.checkUpdate': boolean;
     'normal.taskbarThumb': 'window' | 'artwork';
-    'normal.musicListHideColumns': Array<'duration' | 'platform'>;
+    'normal.musicListHideColumns': Array<'duration' | 'platform' | 'quality'>;
     /** [win10+] 使用自定义原生托盘菜单 */
     'normal.useCustomTrayMenu': boolean;
     'normal.language': string;
+    /** [win32/darwin] 开机自启（启动后收起到托盘） */
+    'normal.launchAtLogin': boolean;
 
     /** 歌单内搜索区分大小写 */
     'playMusic.caseSensitiveInSearch': boolean;
@@ -50,6 +52,10 @@ interface _IAppConfig {
     'lyric.fontSize': number;
     /** 描边颜色 */
     'lyric.strokeColor': string;
+    /** 桌面歌词显示翻译（有翻译时） */
+    'lyric.showTranslation': boolean;
+    /** 桌面歌词双行显示（当前句与下一句） */
+    'lyric.doubleLine': boolean;
 
     /** 是否启用本地快捷键 */
     'shortCut.enableLocal': boolean;
@@ -64,6 +70,8 @@ interface _IAppConfig {
     'download.defaultQuality': IMusic.IQualityKey;
     /** 默认下载音质缺失时 */
     'download.whenQualityMissing': 'higher' | 'lower';
+    /** 下载文件名模板，占位符：{title} {artist} {album} */
+    'download.fileNameTemplate': string;
     /** 最多同时下载 */
     'download.concurrency': number;
     /** 下载启动间隔（秒），两次任务启动之间的最小间隔，0 表示关闭 */

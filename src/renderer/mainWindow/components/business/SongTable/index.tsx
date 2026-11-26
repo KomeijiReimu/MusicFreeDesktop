@@ -24,7 +24,10 @@ import { tinykeys } from 'tinykeys';
 import { useTranslation } from 'react-i18next';
 import { ArrowUp, ArrowDown } from 'lucide-react';
 import { cn } from '@common/cn';
-import { RequestStatus } from '@common/constant';
+import { QUALITY_I18N_KEYS, RequestStatus } from '@common/constant';
+import formatAudioFormat from '@common/formatAudioFormat';
+import type { IAudioFormat } from '@appTypes/infra/localMusic';
+import downloadManager from '@infra/downloadManager/renderer';
 import { useCurrentMusic } from '../../../core/trackPlayer/hooks';
 import { ListFooter } from '../../ui/ListFooter';
 import { StatusPlaceholder } from '../../ui/StatusPlaceholder';
@@ -33,19 +36,32 @@ import { isSameMedia } from '@common/mediaKey';
 import formatDuration from '@common/formatDuration';
 import appConfig from '@infra/appConfig/renderer';
 import trackPlayer from '../../../core/trackPlayer';
+import { syncKV } from '@renderer/common/kvStore';
 
 // ────────────────────────────────────────────────────────────────────────────
 // Types
 // ────────────────────────────────────────────────────────────────────────────
 
 /** 可通过 hideColumns 隐藏的列 key */
-export type HideableColumn = 'index' | 'artist' | 'album' | 'platform' | 'duration';
+export type HideableColumn = 'index' | 'artist' | 'album' | 'platform' | 'duration' | 'quality';
 
 /** 可排序的列 key */
 export type SortableColumn = 'title' | 'artist' | 'album' | 'duration';
 
 /** 排序方向 */
 export type SortDirection = 'asc' | 'desc';
+
+const SORTABLE_COLUMNS: readonly SortableColumn[] = ['title', 'artist', 'album', 'duration'];
+
+/** 读取持久化的排序状态，列名不合法时视为未排序 */
+function readSortState(key?: 'localMusic.sort'): {
+    column: SortableColumn | null;
+    direction: SortDirection;
+} {
+    const saved = key ? syncKV.get(key) : null;
+    const column = SORTABLE_COLUMNS.find((c) => c === saved?.column) ?? null;
+    return { column, direction: saved?.direction === 'desc' ? 'desc' : 'asc' };
+}
 
 /** 行交互事件的上下文信息 */
 export interface RowInteractionDetail {
@@ -134,9 +150,14 @@ export interface SongTableProps {
     /** 需要隐藏的列（标题列不可隐藏） */
     hideColumns?: HideableColumn[];
 
+    /** 显示音质列（本地歌显示编码参数，已下载歌显示下载音质） @default false */
+    showQuality?: boolean;
+
     // ── 列排序 ──
     /** 是否启用点击列标题排序 @default false */
     enableSort?: boolean;
+    /** 传入时持久化排序状态，重新进入页面后保持 */
+    sortStorageKey?: 'localMusic.sort';
 
     /** 外部滚动容器元素（不传则自动查找 .l-app-shell__content 或回退到 window） */
     scrollParent?: HTMLElement;
@@ -320,6 +341,8 @@ export function SongTable({
     showActiveIndicator = true,
     hideColumns = appConfig.getConfigByKey('normal.musicListHideColumns'),
     enableSort = false,
+    sortStorageKey,
+    showQuality = false,
     scrollParent: externalScrollParent,
     className,
 }: SongTableProps) {
@@ -441,6 +464,22 @@ export function SongTable({
             });
         }
 
+        if (showQuality && !hideSet.has('quality')) {
+            cols.push({
+                id: 'quality',
+                header: t('media.quality'),
+                width: 150,
+                cellClassName: 'song-table__cell--quality',
+                render: (item) => {
+                    const format = (item as IMusic.IMusicItem).audioFormat as
+                        IAudioFormat | undefined;
+                    if (format) return formatAudioFormat(format);
+                    const downloaded = downloadManager.isDownloaded(item);
+                    return downloaded ? t(QUALITY_I18N_KEYS[downloaded.quality]) : '-';
+                },
+            });
+        }
+
         if (!hideSet.has('platform')) {
             cols.push({
                 id: 'platform',
@@ -453,13 +492,16 @@ export function SongTable({
         }
 
         return cols;
-    }, [hideSet, t, enableSort]);
+    }, [hideSet, t, enableSort, showQuality]);
 
     // ── 列排序状态 ──
     const [sortState, setSortState] = useState<{
         column: SortableColumn | null;
         direction: SortDirection;
-    }>({ column: null, direction: 'asc' });
+    }>(() => readSortState(sortStorageKey));
+    useEffect(() => {
+        if (sortStorageKey) syncKV.set(sortStorageKey, sortState);
+    }, [sortStorageKey, sortState]);
     const sortColumn = sortState.column;
     const sortDirection = sortState.direction;
     const sortColumnRef = useRef(sortColumn);

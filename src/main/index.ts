@@ -4,7 +4,7 @@ import requestForwarder from '@infra/requestForwarder/main';
 import appConfig from '@infra/appConfig/main';
 import shortCut from '@infra/shortCut/main';
 import pluginManager from '@infra/pluginManager/main';
-import { app, BrowserWindow } from 'electron';
+import { app } from 'electron';
 import windowManager from '@main/core/windowManager';
 import type { IWindowManager } from '@appTypes/main/windowManager';
 import appSync from '@infra/appSync/main';
@@ -13,6 +13,7 @@ import themePack from '@infra/themepack/main';
 import systemUtil from '@infra/systemUtil/main';
 import logger from '@infra/logger/main';
 import database from '@infra/database/main';
+import audioTag from '@infra/audioTag/main';
 import musicSheet from '@infra/musicSheet/main';
 import mediaMeta from '@infra/mediaMeta/main';
 import downloadManager from '@infra/downloadManager/main';
@@ -106,7 +107,7 @@ async function bootstrapInfra(windowManager: IWindowManager) {
         appSync,
     });
     themePack.setup(windowManager);
-    systemUtil.setup(windowManager);
+    systemUtil.setup(windowManager, appConfig);
     windowDrag.setup();
     await appTray.setup(windowManager);
     appThumbar.setup(windowManager);
@@ -137,6 +138,7 @@ async function bootstrapInfra(windowManager: IWindowManager) {
         mediaMeta: mediaMetaProvider,
         downloadedSheet: musicSheet.getDownloadedSheetProvider(),
         musicItemProvider,
+        audioTag,
     });
 
     localMusic.setup({
@@ -144,6 +146,7 @@ async function bootstrapInfra(windowManager: IWindowManager) {
         windowManager,
         appConfig,
         mediaMeta: mediaMetaProvider,
+        audioTag,
     });
 
     backup.setup({
@@ -165,7 +168,11 @@ function restoreWindowState() {
 
 app.on('ready', async () => {
     await bootstrapInfra(windowManager);
-    windowManager.showWindow('main');
+    if (systemUtil.wasLaunchedAtLogin()) {
+        windowManager.createHiddenMainWindow();
+    } else {
+        windowManager.showWindow('main');
+    }
     restoreWindowState();
 
     // 处理启动时传入的 deep link（Windows: 命令行参数）
@@ -173,6 +180,13 @@ app.on('ready', async () => {
     if (launchUrl) {
         handleDeepLink(launchUrl);
     }
+    systemUtil.openFilesFromArgv(process.argv);
+});
+
+// macOS：通过「打开方式」打开音频文件（可能早于 ready 触发，systemUtil 会暂存）
+app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    systemUtil.openFiles([filePath]);
 });
 
 // 处理 macOS 上通过 open-url 事件传入的 deep link
@@ -190,6 +204,7 @@ app.on('second-instance', (_event, argv) => {
     if (url) {
         handleDeepLink(url);
     }
+    systemUtil.openFilesFromArgv(argv);
 });
 
 // Quit when all windows are closed, except on macOS. There, it's common
@@ -223,9 +238,8 @@ app.on('will-quit', async (event) => {
 });
 
 app.on('activate', () => {
-    // On OS X it's common to re-create a window in the app when the
-    // dock icon is clicked and there are no other windows open.
-    if (BrowserWindow.getAllWindows().length === 0) {
+    // 点击 Dock 图标：主窗口和迷你模式都不可见时（已关闭、收起或开机自启）显示主窗口
+    if (!windowManager.isWindowVisible('main') && !windowManager.isMinimode()) {
         windowManager.showWindow('main');
     }
 });

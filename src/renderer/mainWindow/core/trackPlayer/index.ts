@@ -23,6 +23,7 @@ import { type IAudioController, createAudioController } from './audioController'
 import PlayQueue from './playQueue';
 import LyricManager from './lyricManager';
 import type {
+    ICurrentLyric,
     IPlayOptions,
     IPlaybackSourceInfo,
     IResolvedPlaybackSource,
@@ -42,6 +43,14 @@ import {
 } from './store';
 
 // ─── AppSync 桥接 ───
+
+/** 当前句之后的一句；尚未到第一句时返回第一句 */
+function getNextLrc(lyric: ICurrentLyric | null) {
+    const items = lyric?.parser?.getLyricItems();
+    if (!items) return null;
+    const current = lyric?.currentLrc;
+    return (current ? items[current.index + 1] : items[0]) ?? null;
+}
 
 /**
  * 订阅 store → appSync 桥接。
@@ -69,7 +78,10 @@ function setupAppSyncBridge(): void {
     });
     store.sub(currentLyricAtom, () => {
         const lyric = store.get(currentLyricAtom);
-        appSync.syncAppState({ currentLrc: lyric?.currentLrc ?? null });
+        appSync.syncAppState({
+            currentLrc: lyric?.currentLrc ?? null,
+            nextLrc: getNextLrc(lyric),
+        });
     });
 
     // 收藏状态变化时同步
@@ -95,6 +107,7 @@ function setupAppSyncBridge(): void {
         repeatMode: store.get(repeatModeAtom),
         progress: store.get(progressAtom),
         currentLrc: store.get(currentLyricAtom)?.currentLrc ?? null,
+        nextLrc: getNextLrc(store.get(currentLyricAtom)),
         isFavorite: getIsFavorite(),
     });
 
@@ -114,6 +127,9 @@ class TrackPlayer {
     private playQueue!: PlayQueue;
     private lyricManager!: LyricManager;
     private playbackRequestId = 0;
+    /** 已请求但尚未解析的音源：恢复播放只更新意图，定位等音源提交后应用。 */
+    private loadingTrack: { seek: number | null } | null = null;
+    private qualitySeq = 0;
     /** 用户的播放意图独立于音源是否已就绪；暂停不取消仍可挂载的当前源。 */
     private playRequested = false;
     /** 在线请求偏好独立于当前源的实际音质；本地文件和在线降级不会覆盖它。 */
@@ -234,6 +250,11 @@ class TrackPlayer {
 
         // 8. 监听配置变化
         appConfig.onConfigUpdated((patch) => {
+            const defaultQuality = patch['playMusic.defaultQuality'];
+            if (QUALITY_KEYS.includes(defaultQuality)) {
+                this.onlineQuality = defaultQuality;
+                syncKV.set('player.currentQuality', defaultQuality);
+            }
             if ('playMusic.audioOutputDevice' in patch) {
                 this.audioController
                     .setSinkId(patch['playMusic.audioOutputDevice']?.deviceId ?? '')
@@ -287,41 +308,48 @@ class TrackPlayer {
         // 即使 Random 再次抽中当前曲目，也要提交这次导航到历史。
         this.playQueue.setCurrentIndex(index);
 
-        // 相同歌曲处理
+        // 音源已确定（含挂载中）则复用；显式重播可以取代仍在解析的同曲请求。
         if (wasCurrent && this.audioController.hasSource) {
             if (options.restartOnSameMedia !== false) {
-                this.audioController.seekTo(0);
+                this.seekTo(0);
                 this.resetProgress();
             }
             this.audioController.play();
             return;
         }
+        if (wasCurrent && options.restartOnSameMedia === false && this.loadingTrack) return;
 
         // 切歌
         const requestId = ++this.playbackRequestId;
+        const loading: { seek: number | null } = { seek: null };
+        this.loadingTrack = loading;
+        const knownItem =
+            options.musicItem && isSameMedia(options.musicItem, targetSlim)
+                ? options.musicItem
+                : null;
         store.set(sourceInfoAtom, null);
-        this.setCurrentMusic(targetSlim);
         this.audioController.prepareTrack();
-
         store.set(playerStateAtom, PlayerState.Buffering);
         this.resetProgress();
+        this.setCurrentMusic(knownItem ?? targetSlim);
 
         try {
             // 从 SQLite 获取完整数据（一首，一次 IPC）
             const fullItem = await musicSheet.getRawMusicItem(targetSlim.platform, targetSlim.id);
-            const musicItem: IMusic.IMusicItem = fullItem ?? (targetSlim as IMusic.IMusicItem);
+            const musicItem: IMusic.IMusicItem =
+                fullItem ?? knownItem ?? (targetSlim as IMusic.IMusicItem);
 
             if (requestId !== this.playbackRequestId) return;
             this.setCurrentMusic(musicItem, false);
             // 获取音源：优先使用已下载的本地文件
-            const quality = this.onlineQuality;
-            const result = await this.resolveSource(musicItem, quality);
+            const result = await this.resolveSource(musicItem, this.onlineQuality);
 
-            if (!result) throw new Error('No media source');
             if (requestId !== this.playbackRequestId) return;
+            if (!result) throw new Error('No media source');
 
             // 播放
             this.commitSource(result, musicItem);
+            if (loading.seek !== null) this.audioController.seekTo(loading.seek);
             if (this.playRequested) this.audioController.play();
             else this.audioController.pause();
 
@@ -331,20 +359,24 @@ class TrackPlayer {
             void this.enrichCurrentMusic(musicItem, requestId);
         } catch (e) {
             if (requestId !== this.playbackRequestId) return;
-            this.audioController.reset();
+            this.loadingTrack = null;
+            this.audioController.prepareTrack();
             store.set(sourceInfoAtom, null);
             await this.handlePlayError(targetSlim, e);
+        } finally {
+            if (this.loadingTrack === loading) this.loadingTrack = null;
         }
     }
 
     /** 播放单首歌曲（如不在队列则追加到队尾） */
     async playMusic(item: IMusic.IMusicItem): Promise<void> {
+        const options = { restartOnSameMedia: true, musicItem: item };
         const queueIndex = this.playQueue.findIndex(item);
         if (queueIndex !== -1) {
-            await this.playIndex(queueIndex);
+            await this.playIndex(queueIndex, options);
         } else {
             this.playQueue.append([item]);
-            await this.playIndex(this.playQueue.findIndex(item));
+            await this.playIndex(this.playQueue.findIndex(item), options);
         }
     }
 
@@ -369,7 +401,9 @@ class TrackPlayer {
             this.clearPlayback();
             return;
         }
-        await this.playIndex(this.playQueue.getCurrentIndex());
+        await this.playIndex(this.playQueue.getCurrentIndex(), {
+            musicItem: list[Math.max(startIndex, 0)],
+        });
     }
 
     /** 手动切到下一首（与 repeatMode 无关，始终前进） */
@@ -443,6 +477,10 @@ class TrackPlayer {
 
     resume(): void {
         this.playRequested = true;
+        if (this.loadingTrack) {
+            store.set(playerStateAtom, PlayerState.Buffering);
+            return;
+        }
         if (!this.audioController.hasSource) {
             // 无音源（如恢复失败），尝试重新加载当前曲目
             const idx = this.playQueue.getCurrentIndex();
@@ -463,6 +501,10 @@ class TrackPlayer {
     }
 
     seekTo(seconds: number): void {
+        if (this.loadingTrack) {
+            if (Number.isFinite(seconds)) this.loadingTrack.seek = seconds;
+            return;
+        }
         this.audioController.seekTo(seconds);
     }
 
@@ -489,7 +531,8 @@ class TrackPlayer {
         this.audioController.setSpeed(speed);
     }
 
-    async setQuality(quality: IMusic.IQualityKey): Promise<boolean> {
+    /** 切换当前歌曲的音质；返回是否切到了所选音质，被切歌或更晚的选择取代时返回 null */
+    async setQuality(quality: IMusic.IQualityKey): Promise<boolean | null> {
         const current = this.playQueue.getCurrentMusic();
         const currentSource = store.get(sourceInfoAtom);
         // 文件没有可切换的在线档位；未解析出当前源时也不能发起第二次换源。
@@ -497,17 +540,30 @@ class TrackPlayer {
             !current ||
             !currentSource ||
             currentSource.isLocal ||
+            this.loadingTrack ||
             !this.audioController.hasSource
         ) {
             return false;
         }
         const prevQuality = store.get(qualityAtom);
-        const requestId = ++this.playbackRequestId;
+        const requestId = this.playbackRequestId;
+        const qSeq = ++this.qualitySeq;
+        const superseded = () => requestId !== this.playbackRequestId || qSeq !== this.qualitySeq;
+        const restoreState = () => {
+            const state = this.audioController.playerState;
+            store.set(
+                playerStateAtom,
+                state !== PlayerState.None
+                    ? state
+                    : this.audioController.isPlayRequested
+                      ? PlayerState.Buffering
+                      : PlayerState.Paused,
+            );
+        };
         if (quality === prevQuality) {
             this.onlineQuality = quality;
             syncKV.set('player.currentQuality', quality);
-            const state = this.audioController.playerState;
-            store.set(playerStateAtom, state === PlayerState.None ? PlayerState.Paused : state);
+            restoreState();
             return true;
         }
         let sourceReplaced = false;
@@ -516,20 +572,21 @@ class TrackPlayer {
             store.set(playerStateAtom, PlayerState.Buffering);
 
             const fullItem = await musicSheet.getRawMusicItem(current.platform, current.id);
-            if (requestId !== this.playbackRequestId) return false;
+            if (superseded()) return null;
             const musicItem = fullItem ?? (current as IMusic.IMusicItem);
 
             // 切换音质：仅在音质匹配时使用本地文件
             const result = await this.resolveSource(musicItem, quality, {
                 requireQualityMatch: true,
             });
+            if (superseded()) return null;
 
-            if (requestId !== this.playbackRequestId) return false;
             if (!result) throw new Error('No media source for requested quality');
 
             // 解析期间旧源可能继续播放，用户也可能 seek/pause；提交时读取最新意图。
-            const currentTime = store.get(progressAtom).currentTime;
-            const shouldPlay = this.playRequested;
+            const currentTime = this.audioController.position;
+            const shouldPlay = this.audioController.isPlayRequested;
+            this.playRequested = shouldPlay;
             sourceReplaced = true;
             this.commitSource(result, musicItem);
             this.audioController.seekTo(currentTime);
@@ -545,18 +602,17 @@ class TrackPlayer {
             }
             return !result.sourceInfo.isLocal && result.source.quality === quality;
         } catch (error) {
-            if (requestId !== this.playbackRequestId) return false;
+            if (superseded()) return null;
             console.error('[TrackPlayer] Failed to change playback quality:', error);
             store.set(qualityAtom, prevQuality);
             if (sourceReplaced) {
                 // 原音源已卸载时不能宣称回滚后仍在播放。
-                this.audioController.reset();
+                this.audioController.prepareTrack();
                 this.pause();
                 store.set(sourceInfoAtom, null);
                 store.set(playerStateAtom, PlayerState.Paused);
             } else {
-                const state = this.audioController.playerState;
-                store.set(playerStateAtom, state === PlayerState.None ? PlayerState.Paused : state);
+                restoreState();
             }
             return false;
         }
@@ -715,8 +771,6 @@ class TrackPlayer {
         this.resetProgress();
         this.consecutiveErrors++;
 
-        // 播放失败不改写用户在线偏好；源的档位回退仍由适配器按配置处理。
-
         const behavior = appConfig.getConfigByKey('playMusic.playError') ?? 'skip';
 
         if (
@@ -725,7 +779,7 @@ class TrackPlayer {
             this.playQueue.queue.length > 1 &&
             this.consecutiveErrors < this.MAX_CONSECUTIVE_ERRORS
         ) {
-            // 主路径：跳到下一首
+            // 主路径：跳到下一首（等待期间用户已切歌或重试则不跳）
             await delay(500);
             if (
                 this.playRequested &&
@@ -779,6 +833,8 @@ class TrackPlayer {
         if (!target || !this.playRequested) return;
 
         const requestId = ++this.playbackRequestId;
+        const loading = { seek: seekTime };
+        this.loadingTrack = loading;
         store.set(playerStateAtom, PlayerState.Buffering);
         try {
             const fullItem = await musicSheet.getRawMusicItem(target.platform, target.id);
@@ -790,12 +846,17 @@ class TrackPlayer {
             if (!result) throw new Error('No media source');
 
             this.commitSource(result, musicItem);
-            this.audioController.seekTo(seekTime);
+            this.audioController.seekTo(loading.seek);
             if (this.playRequested) this.audioController.play();
             else this.audioController.pause();
         } catch (e) {
             if (requestId !== this.playbackRequestId) return;
+            this.loadingTrack = null;
+            this.audioController.prepareTrack();
+            store.set(sourceInfoAtom, null);
             await this.handlePlayError(target, e);
+        } finally {
+            if (this.loadingTrack === loading) this.loadingTrack = null;
         }
     }
 
@@ -836,20 +897,21 @@ class TrackPlayer {
             this.truncationRetries = 0;
             this.lastTruncationTime = 0;
         }
-        store.set(currentMusicAtom, musicItemToSlim(musicItem));
-        this.audioController.updateMetadata(musicItem);
-        syncKV.set('player.currentMusic', musicItem);
         if (fetchLyric) {
             void this.lyricManager.fetchLyric(musicItem).catch((error) => {
                 console.error('[TrackPlayer] Failed to fetch lyrics:', error);
             });
         }
+        store.set(currentMusicAtom, musicItemToSlim(musicItem));
+        this.audioController.updateMetadata(musicItem);
+        syncKV.set('player.currentMusic', musicItem);
     }
 
     /** 清空播放状态（空队列等场景） */
     private clearPlayback(): void {
         this.playRequested = false;
         ++this.playbackRequestId;
+        this.loadingTrack = null;
         this.audioController.reset();
         this.lyricManager.reset();
         store.set(currentMusicAtom, null);

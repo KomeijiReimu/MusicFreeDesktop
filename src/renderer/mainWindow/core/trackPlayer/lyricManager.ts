@@ -27,12 +27,20 @@ class LyricManager {
     /** 获取并解析歌词 */
     async fetchLyric(musicItem: IMusic.IMusicItem): Promise<void> {
         const requestId = ++this.requestId;
+        const musicId = String(musicItem.id);
+        // 换歌时先清掉上一首的歌词，新歌词取回前不再按新歌进度显示旧内容
+        if (this.currentPlatform !== musicItem.platform || this.currentMusicId !== musicId) {
+            this.parser = null;
+            this.userOffset = 0;
+            store.set(currentLyricAtom, null);
+            store.set(associatedLyricAtom, null);
+        }
         this.currentPlatform = musicItem.platform;
-        this.currentMusicId = String(musicItem.id);
+        this.currentMusicId = musicId;
 
         try {
             // 序号从 getMeta 之前生效，旧请求不能覆盖偏移或关联信息。
-            const meta = await mediaMeta.getMeta(musicItem.platform, String(musicItem.id));
+            const meta = await mediaMeta.getMeta(musicItem.platform, musicId);
             if (requestId !== this.requestId) return;
             this.userOffset = meta?.lyricOffset ?? 0;
             store.set(associatedLyricAtom, meta?.associatedLyric?.musicItem ?? null);
