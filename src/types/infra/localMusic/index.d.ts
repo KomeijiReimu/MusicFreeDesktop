@@ -1,4 +1,4 @@
-import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
+import type { IMusicItemSlim } from '@appTypes/infra/playlist';
 
 /** 音频文件的编码信息；未知字段保持缺省。 */
 export interface IAudioFormat {

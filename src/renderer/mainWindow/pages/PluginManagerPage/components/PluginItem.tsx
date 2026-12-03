@@ -25,10 +25,10 @@ import { cn } from '@common/cn';
 const METHOD_LABEL_MAP: Record<string, string> = {
     search: 'plugin.method_search',
     importMusicItem: 'plugin.method_import_music_item',
-    importMusicSheet: 'plugin.method_import_music_sheet',
+    importPlaylist: 'plugin.method_import_music_sheet',
     getTopLists: 'plugin.method_get_top_lists',
     getLyric: 'plugin.method_get_lyric',
-    getRecommendSheetTags: 'plugin.method_get_recommend_sheet_tags',
+    getRecommendPlaylistTags: 'plugin.method_get_recommend_sheet_tags',
 };
 
 /** 提取为模块常量，避免每次渲染创建新的函数引用 */
@@ -207,7 +207,9 @@ const PluginItemActions = memo(function PluginItemActions({
         try {
             const result = await pluginManager.updatePlugin(plugin.hash);
             if (result.success) {
-                showToast(t('plugin.toast_plugin_updated', { plugin: plugin.platform }));
+                showToast(t('plugin.toast_plugin_updated', { plugin: plugin.platform }), {
+                    type: 'success',
+                });
             } else if (result.upToDate) {
                 showToast(
                     t('plugin.toast_plugin_already_latest', {
@@ -215,10 +217,10 @@ const PluginItemActions = memo(function PluginItemActions({
                     }),
                 );
             } else {
-                showToast(t('plugin.update_failed'), { type: 'warn' });
+                showToast(t('plugin.update_failed'), { type: 'error' });
             }
         } catch {
-            showToast(t('plugin.update_failed'), { type: 'warn' });
+            showToast(t('plugin.update_failed'), { type: 'error' });
         } finally {
             setUpdating(false);
         }
@@ -240,10 +242,11 @@ const PluginItemActions = memo(function PluginItemActions({
                         t('plugin.uninstall_successfully', {
                             plugin: plugin.platform,
                         }),
+                        { type: 'success' },
                     );
                 } else {
                     showToast(result.message ?? t('plugin.uninstall_failed'), {
-                        type: 'warn',
+                        type: 'error',
                     });
                     throw new Error('uninstall failed');
                 }
@@ -255,8 +258,8 @@ const PluginItemActions = memo(function PluginItemActions({
         showModal('PluginImportModal', { plugin, type: 'importMusicItem' });
     }, [plugin]);
 
-    const handleImportSheet = useCallback(() => {
-        showModal('PluginImportModal', { plugin, type: 'importMusicSheet' });
+    const handleImportPlaylist = useCallback(() => {
+        showModal('PluginImportModal', { plugin, type: 'importPlaylist' });
     }, [plugin]);
 
     const handleUserVariables = useCallback(() => {
@@ -300,12 +303,12 @@ const PluginItemActions = memo(function PluginItemActions({
                     {t('plugin.method_import_music_item')}
                 </Button>
             )}
-            {plugin.supportedMethod.includes('importMusicSheet') && (
+            {plugin.supportedMethod.includes('importPlaylist') && (
                 <Button
                     variant="secondary"
                     size="sm"
                     icon={<ListPlus size={14} />}
-                    onClick={handleImportSheet}
+                    onClick={handleImportPlaylist}
                 >
                     {t('plugin.method_import_music_sheet')}
                 </Button>

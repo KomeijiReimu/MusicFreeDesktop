@@ -120,6 +120,12 @@ class WindowManager implements IWindowManager {
         // app.quit() 触发 before-quit，标记真正退出，让 close handler 放行
         app.on('before-quit', () => {
             this._isQuitting = true;
+
+            // 先隐藏所有窗口再让它们关闭：关闭时页面先卸载，原生窗口要等卸载完才销毁，
+            // 这期间会露出白色底色（macOS 上明显，表现为退出前先白屏）
+            for (const win of this.windows.values()) {
+                if (!win.isDestroyed()) win.hide();
+            }
         });
 
         // ─── Config 驱动窗口：config 是唯一控制源 ───
@@ -151,6 +157,9 @@ class WindowManager implements IWindowManager {
     }
 
     public showWindow(windowType: WindowType): void {
+        // 退出过程中不再显示或新建窗口（Dock 点击、托盘、二次启动都会走到这里）
+        if (this._isQuitting) return;
+
         // 互斥逻辑：主窗口和迷你模式不同时显示
         if (windowType === 'main') {
             this.closeWindow('minimode');
@@ -404,11 +413,9 @@ class WindowManager implements IWindowManager {
             show,
             webPreferences: {
                 preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,
-                nodeIntegration: true,
-                nodeIntegrationInWorker: true,
+                nodeIntegration: false,
                 webSecurity: false,
                 sandbox: false,
-                webviewTag: true,
             },
             frame: false,
             roundedCorners: FRAMELESS_ROUNDED_CORNERS,
@@ -483,6 +490,11 @@ class WindowManager implements IWindowManager {
                 e.preventDefault();
 
                 this.hideWindow('main');
+            } else {
+                // 窗口确定要关闭：先隐藏，避免页面卸载期间露出白底。
+                // 退出流程已在 before-quit 隐藏过；这里覆盖 Windows/Linux 上 Alt+F4、
+                // 任务栏「关闭窗口」等先关窗口再退出的路径
+                mainWindow.hide();
             }
         });
 
@@ -507,7 +519,7 @@ class WindowManager implements IWindowManager {
             transparent: true,
             webPreferences: {
                 preload: LYRIC_WINDOW_PRELOAD_WEBPACK_ENTRY,
-                nodeIntegration: true,
+                nodeIntegration: false,
                 webSecurity: false,
                 sandbox: false,
             },
@@ -650,7 +662,7 @@ class WindowManager implements IWindowManager {
             y: initPosition?.y,
             webPreferences: {
                 preload: MINIMODE_WINDOW_PRELOAD_WEBPACK_ENTRY,
-                nodeIntegration: true,
+                nodeIntegration: false,
                 webSecurity: false,
                 sandbox: false,
             },

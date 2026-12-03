@@ -92,6 +92,7 @@
         "added_to_sheet": "Added to \"{{sheet}}\"",
         "selected_count": "{{count}} selected",
         "create_failed": "Failed to create playlist",
+        "add_music_failed": "Failed to add to playlist",
         "recommend": "Popular Playlists",
         "delete_sheet": "Delete",
         "rename_sheet": "Rename",
@@ -247,7 +248,8 @@
         "artist_load_error": "Failed to load music list",
         "artist_empty_albums": "No albums",
         "fans": "fans",
-        "works_count": "{{count}} songs"
+        "works_count": "{{count}} songs",
+        "copy_failed": "Copy failed"
     },
     "plugin": {
         "prop_user_variable": "User Variable",
@@ -262,6 +264,8 @@
         "choose_plugin": "Choose Plugin",
         "install": "Install",
         "musicfree_plugin": "MusicFree Plugin",
+        "install_confirm_title": "Install plugin?",
+        "install_confirm_detail": "A link is asking to install plugins from:\n\n{{urls}}\n\nPlugins run code on this computer and access the network. Only install plugins from sources you trust.",
         "install_successfully": "Plugin Installed Successfully",
         "install_failed": "Install Failed",
         "invalid_plugin": "Invalid Plugin",

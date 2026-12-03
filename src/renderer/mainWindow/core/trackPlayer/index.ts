@@ -4,13 +4,13 @@
  * 协调 AudioController、PlayQueue、LyricManager 三大子模块，
  * 通过 jotai atoms 驱动 UI，通过 AppSync 同步状态到辅助窗口和主进程。
  */
-import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
+import type { IMusicItemSlim } from '@appTypes/infra/playlist';
 import { PlayerState, RepeatMode, REPEAT_MODE_NEXT, QUALITY_KEYS } from '@common/constant';
 import { compositeKey, isSameMedia } from '@common/mediaKey';
 import musicItemToSlim from '@common/musicItemToSlim';
 import delay from '@common/delay';
 import throttle from '@common/throttle';
-import musicSheet from '@infra/musicSheet/renderer';
+import playlistManager from '@infra/playlist/renderer';
 import pluginManager from '@infra/pluginManager/renderer';
 import appConfig from '@infra/appConfig/renderer';
 import downloadManager from '@infra/downloadManager/renderer';
@@ -61,7 +61,7 @@ function setupAppSyncBridge(): void {
     // 计算当前歌曲是否已收藏
     const getIsFavorite = () => {
         const music = store.get(currentMusicAtom);
-        return music ? musicSheet.isFavoriteMusic(music) : false;
+        return music ? playlistManager.isFavoriteMusic(music) : false;
     };
 
     store.sub(currentMusicAtom, () => {
@@ -85,7 +85,7 @@ function setupAppSyncBridge(): void {
     });
 
     // 收藏状态变化时同步
-    musicSheet.subscribeFavoriteChange(() => {
+    playlistManager.subscribeFavoriteChange(() => {
         appSync.syncAppState({ isFavorite: getIsFavorite() });
     });
 
@@ -203,7 +203,10 @@ class TrackPlayer {
             this.setCurrentMusic(savedMusic, false);
 
             // 获取完整数据并加载音源（不自动播放）
-            const fullItem = await musicSheet.getRawMusicItem(savedMusic.platform, savedMusic.id);
+            const fullItem = await playlistManager.getRawMusicItem(
+                savedMusic.platform,
+                savedMusic.id,
+            );
             const musicItem = fullItem ?? savedMusic;
 
             if (requestId === this.playbackRequestId && this.isCurrentMusic(savedMusic)) {
@@ -335,7 +338,10 @@ class TrackPlayer {
 
         try {
             // 从 SQLite 获取完整数据（一首，一次 IPC）
-            const fullItem = await musicSheet.getRawMusicItem(targetSlim.platform, targetSlim.id);
+            const fullItem = await playlistManager.getRawMusicItem(
+                targetSlim.platform,
+                targetSlim.id,
+            );
             const musicItem: IMusic.IMusicItem =
                 fullItem ?? knownItem ?? (targetSlim as IMusic.IMusicItem);
 
@@ -384,18 +390,18 @@ class TrackPlayer {
      * 替换队列并播放。统一接口，不区分本地/远程歌单。
      * @param list       歌曲列表（IMusicItem 或 IMusicItemSlim）
      * @param options.startItem    起始播放歌曲
-     * @param options.fromSheetId  可选性能优化提示：若来自某本地歌单，主进程用 INSERT...SELECT
+     * @param options.fromPlaylistId  可选性能优化提示：若来自某本地歌单，主进程用 INSERT...SELECT
      */
     async playMusicWithReplaceQueue(
         list: (IMusic.IMusicItem | IMusicItemSlim)[],
-        options?: { startItem?: IMedia.IMediaBase; fromSheetId?: string },
+        options?: { startItem?: IMedia.IMediaBase; fromPlaylistId?: string },
     ): Promise<void> {
         const startItem = options?.startItem;
         const startIndex = startItem ? list.findIndex((it) => isSameMedia(it, startItem)) : 0;
 
         this.playQueue.setQueue(list, {
             playIndex: Math.max(startIndex, 0),
-            fromSheetId: options?.fromSheetId,
+            fromPlaylistId: options?.fromPlaylistId,
         });
         if (this.playQueue.isEmpty) {
             this.clearPlayback();
@@ -425,9 +431,9 @@ class TrackPlayer {
         if (index >= 0) await this.playIndex(index);
     }
 
-    /** 下一首播放：将歌曲插入当前播放曲目之后 */
-    addNext(items: (IMusic.IMusicItem | IMusicItemSlim)[]): void {
-        this.playQueue.addNext(items);
+    /** 下一首播放：将歌曲插入当前播放曲目之后；返回是否插入了歌曲 */
+    addNext(items: (IMusic.IMusicItem | IMusicItemSlim)[]): boolean {
+        return this.playQueue.addNext(items);
     }
 
     /** 从队列中移除歌曲。若移除了当前正在播放的曲目，自动切到下一首或清空 */
@@ -571,7 +577,7 @@ class TrackPlayer {
         try {
             store.set(playerStateAtom, PlayerState.Buffering);
 
-            const fullItem = await musicSheet.getRawMusicItem(current.platform, current.id);
+            const fullItem = await playlistManager.getRawMusicItem(current.platform, current.id);
             if (superseded()) return null;
             const musicItem = fullItem ?? (current as IMusic.IMusicItem);
 
@@ -748,10 +754,10 @@ class TrackPlayer {
         appSync.onCommand('like/dislike', () => {
             const music = store.get(currentMusicAtom);
             if (!music) return;
-            if (musicSheet.isFavoriteMusic(music)) {
-                musicSheet.removeMusicFromFavorite(music);
+            if (playlistManager.isFavoriteMusic(music)) {
+                playlistManager.removeMusicFromFavorite(music);
             } else {
-                musicSheet.addMusicToFavorite(music);
+                playlistManager.addMusicToFavorite(music);
             }
         });
     }
@@ -837,7 +843,7 @@ class TrackPlayer {
         this.loadingTrack = loading;
         store.set(playerStateAtom, PlayerState.Buffering);
         try {
-            const fullItem = await musicSheet.getRawMusicItem(target.platform, target.id);
+            const fullItem = await playlistManager.getRawMusicItem(target.platform, target.id);
             if (requestId !== this.playbackRequestId) return;
             const musicItem = fullItem ?? (target as IMusic.IMusicItem);
             const result = await this.resolveSource(musicItem, this.onlineQuality);

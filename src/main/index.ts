@@ -14,7 +14,7 @@ import systemUtil from '@infra/systemUtil/main';
 import logger from '@infra/logger/main';
 import database from '@infra/database/main';
 import audioTag from '@infra/audioTag/main';
-import musicSheet from '@infra/musicSheet/main';
+import playlistManager from '@infra/playlist/main';
 import mediaMeta from '@infra/mediaMeta/main';
 import downloadManager from '@infra/downloadManager/main';
 import localMusic from '@infra/localMusic/main';
@@ -22,7 +22,7 @@ import backup from '@infra/backup/main';
 import appTray from '@main/core/appTray';
 import appThumbar from '@main/core/appThumbar';
 import proxyManager from '@main/core/proxyManager';
-import { handleDeepLink } from '@main/core/deepLink';
+import { handleDeepLink, setDeepLinkReady } from '@main/core/deepLink';
 import localPluginDefine from './core/builtinPlugins/localPlugin';
 import windowDrag from '@infra/windowDrag/main';
 import { LOCAL_PLUGIN_HASH } from '@common/constant';
@@ -117,11 +117,11 @@ async function bootstrapInfra(windowManager: IWindowManager) {
     });
 
     database.setup();
-    musicSheet.setup({ db: database, windowManager });
+    playlistManager.setup({ db: database, windowManager });
     mediaMeta.setup({ db: database, windowManager });
 
     const mediaMetaProvider = mediaMeta.getProvider();
-    const musicItemProvider = musicSheet.getMusicItemProvider();
+    const musicItemProvider = playlistManager.getMusicItemProvider();
 
     pluginManager.setup({
         appConfigReader: appConfig,
@@ -136,7 +136,7 @@ async function bootstrapInfra(windowManager: IWindowManager) {
         windowManager,
         pluginManager,
         mediaMeta: mediaMetaProvider,
-        downloadedSheet: musicSheet.getDownloadedSheetProvider(),
+        downloadedPlaylist: playlistManager.getDownloadedPlaylistProvider(),
         musicItemProvider,
         audioTag,
     });
@@ -152,7 +152,7 @@ async function bootstrapInfra(windowManager: IWindowManager) {
     backup.setup({
         windowManager,
         appConfig,
-        backupProvider: musicSheet.getBackupProvider(),
+        backupProvider: playlistManager.getBackupProvider(),
     });
 
     // 注册内建插件
@@ -173,13 +173,14 @@ app.on('ready', async () => {
     } else {
         windowManager.showWindow('main');
     }
-    restoreWindowState();
-
+    // 主窗口创建后即可处理深链，不受后面恢复桌面歌词窗口的结果影响
+    setDeepLinkReady();
     // 处理启动时传入的 deep link（Windows: 命令行参数）
     const launchUrl = process.argv.find((arg) => arg.startsWith('musicfree:'));
     if (launchUrl) {
         handleDeepLink(launchUrl);
     }
+    restoreWindowState();
     systemUtil.openFilesFromArgv(process.argv);
 });
 
@@ -225,11 +226,12 @@ app.on('will-quit', async (event) => {
     isCleaningUp = true;
 
     appTray.dispose();
-    musicSheet.dispose();
-    downloadManager.dispose();
+    playlistManager.dispose();
+    const downloadsSettled = downloadManager.dispose();
     requestForwarder.dispose();
     shortCut.dispose();
     pluginManager.dispose();
+    await downloadsSettled;
     await logger.dispose();
     database.dispose(); // 最后关闭 DB
 

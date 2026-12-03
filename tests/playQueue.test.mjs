@@ -59,6 +59,7 @@ function harness(random = () => 0) {
     const env = {
         db: [],
         writes: [],
+        fromPlaylistIds: [],
         storage,
         syncKV,
         store,
@@ -75,8 +76,9 @@ function harness(random = () => 0) {
     };
     const bridge = {
         getAll: async () => env.db,
-        set: async (items) => {
+        set: async (items, fromPlaylistId) => {
             env.writes.push(Array.from(items, (item) => item.id));
+            env.fromPlaylistIds.push(fromPlaylistId);
         },
         add: async () => {},
         remove: async () => {},
@@ -85,7 +87,7 @@ function harness(random = () => 0) {
     const mocks = {
         './store': { store, ...atoms },
         '@renderer/common/kvStore': { syncKV },
-        '@infra/musicSheet/renderer': {
+        '@infra/playlist/renderer': {
             __esModule: true,
             default: {
                 getRawMusicItem: async (...args) => env.getRawMusicItem?.(...args) ?? null,
@@ -327,7 +329,7 @@ test('Shuffle: insertion, append and deletion retain displayed successor and cur
     const { queue: q } = harness();
     q.setQueue([a, b, c, d], { playIndex: 0 });
     q.enterShuffle();
-    q.addNext([d, d]);
+    assert.equal(q.addNext([d, d]), true);
     assert.equal(q.queue[q.getNextIndex()].id, 'd');
     q.setCurrentIndex(q.getNextIndex());
     const successor = q.queue[q.getNextIndex()];
@@ -374,7 +376,7 @@ test('Random: priority insertion, new candidates, manual branching and removed h
     q.enterRandom();
     q.setCurrentIndex(q.getNextIndex()); // a -> c
     q.setCurrentIndex(q.getPrevIndex()); // a
-    q.addNext([d, b]);
+    assert.equal(q.addNext([d, b]), true);
     q.setCurrentIndex(q.getNextIndex());
     assert.equal(q.getCurrentMusic().id, 'd');
     q.setCurrentIndex(q.getNextIndex());
@@ -390,7 +392,7 @@ test('Random: priority insertion, new candidates, manual branching and removed h
     q.remove(music('new'));
     q.setCurrentIndex(q.getNextIndex());
     assert.ok(['b', 'c'].includes(q.getCurrentMusic().id));
-    q.addNext([q.getCurrentMusic()]);
+    assert.equal(q.addNext([q.getCurrentMusic()]), true);
     assert.equal(q.getNextIndex(), q.getCurrentIndex());
     const excluded = q.getCurrentMusic();
     assert.notEqual(q.queue[q.getNextIndex(excluded)].id, excluded.id);
@@ -443,13 +445,29 @@ test('TrackPlayer: Shuffle replacement targets the input song; removing current 
     env.queue.setQueue([a, b, c], { playIndex: 0 });
     env.queue.enterShuffle();
     const { player } = env.player();
-    await player.playMusicWithReplaceQueue([a, b, c, d], { startItem: c });
+    await player.playMusicWithReplaceQueue([a, b, c, d, c], {
+        startItem: c,
+        fromPlaylistId: 'playlist-1',
+    });
     assert.equal(env.queue.getCurrentMusic().id, 'c');
+    assert.deepEqual(env.writes.at(-1), ['a', 'b', 'c', 'd']);
+    assert.equal(env.fromPlaylistIds.at(-1), 'playlist-1');
     const successor = env.queue.queue[env.queue.getNextIndex()];
     await player.removeMusic(c);
     assert.equal(env.queue.getCurrentMusic().id, successor.id);
     await player.playMusicWithReplaceQueue([]);
     assert.equal(env.store.get(env.atoms.currentMusicAtom), null);
+});
+
+test('TrackPlayer: play next reports no effective item outside Random', () => {
+    const env = harness();
+    env.queue.setQueue([a, b, c], { playIndex: 0 });
+    const { player } = env.player();
+    assert.equal(player.addNext([]), false);
+    assert.equal(player.addNext([a, a]), false);
+    assert.deepEqual(ids(env.queue), ['a', 'b', 'c']);
+    assert.equal(player.addNext([a, c, c]), true);
+    assert.deepEqual(ids(env.queue), ['a', 'c', 'b']);
 });
 
 test('TrackPlayer: full supplied item can play before the queue write reaches the database', async () => {

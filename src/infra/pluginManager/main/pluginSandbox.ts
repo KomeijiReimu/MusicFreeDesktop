@@ -10,6 +10,7 @@ import vm from 'vm';
 import crypto from 'crypto';
 import { createPluginRequire } from './pluginPolyfill';
 import type { PluginStorage } from './pluginStorage';
+import { toInternalHints, toInternalMethodName, toInternalSearchTypes } from './normalizer';
 
 /**
  * 沙箱环境配置选项。
@@ -263,11 +264,12 @@ export function extractPluginDelegate(
     instance: IPlugin.IPluginInstance,
     hash: string,
 ): IPlugin.IPluginDelegate {
-    // 提取支持的方法名列表
+    // 提取支持的方法名列表（旧插件的歌单方法名换成对应的新名）
     const supportedMethod: string[] = [];
     for (const key of Object.keys(instance)) {
-        if (typeof (instance as any)[key] === 'function') {
-            supportedMethod.push(key);
+        const name = toInternalMethodName(key);
+        if (typeof (instance as any)[key] === 'function' && !supportedMethod.includes(name)) {
+            supportedMethod.push(name);
         }
     }
 
@@ -279,8 +281,11 @@ export function extractPluginDelegate(
         }
     }
 
+    const data = JSON.parse(JSON.stringify(raw));
     const delegate: IPlugin.IPluginDelegate = {
-        ...JSON.parse(JSON.stringify(raw)),
+        ...data,
+        hints: toInternalHints(data.hints),
+        supportedSearchType: toInternalSearchTypes(raw.supportedSearchType),
         supportedMethod,
         hash,
         path: instance._path,

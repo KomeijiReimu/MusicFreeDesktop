@@ -222,9 +222,9 @@ export default memo(function LyricSettingsPopover({
 
             try {
                 await fsUtil.writeFile(result.filePath, content, { encoding: 'utf-8' });
-                showToast(t('lyric.lyric_saved'));
+                showToast(t('lyric.lyric_saved'), { type: 'success' });
             } catch {
-                showToast(t('lyric.save_failed'), { type: 'warn' });
+                showToast(t('lyric.save_failed'), { type: 'error' });
             }
         },
         [lyricState, t],
@@ -247,10 +247,10 @@ export default memo(function LyricSettingsPopover({
             });
             if (!isCurrentMusic()) return;
             await trackPlayer.refreshLyric();
-            if (isCurrentMusic()) showToast(t('lyric.unlinked'));
+            if (isCurrentMusic()) showToast(t('lyric.unlinked'), { type: 'success' });
         } catch (error) {
             console.error('[LyricSettingsPopover] Failed to unlink lyrics:', error);
-            if (isCurrentMusic()) showToast(t('lyric.unlink_failed'), { type: 'warn' });
+            if (isCurrentMusic()) showToast(t('lyric.unlink_failed'), { type: 'error' });
         } finally {
             savingSourceRef.current = false;
             if (isCurrentMusic()) setSourceBusy(false);

@@ -1,4 +1,4 @@
-import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
+import type { IMusicItemSlim } from '@appTypes/infra/playlist';
 import type { IGetMediaSourceResult } from '@appTypes/infra/pluginManager';
 
 /** 下载任务状态 */
@@ -103,8 +103,8 @@ export interface IPluginManagerForDownload {
 }
 
 /** 已下载歌单操作接口 */
-export interface IDownloadedSheetProvider {
-    /** 下载完成 → upsert music_items + 加入 __downloaded__ 歌单 */
+export interface IDownloadedPlaylistProvider {
+    /** 下载完成 → music_items 只补缺 + 加入 __downloaded__ 歌单 */
     addMusicToDownloaded(musicItem: IMusic.IMusicItem): void;
     /** 删除下载(含文件) → 从 __downloaded__ 歌单移除 */
     removeFromDownloaded(platform: string, musicId: string): void;

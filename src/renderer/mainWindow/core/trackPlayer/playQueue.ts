@@ -2,16 +2,16 @@
  * PlayQueue — 播放队列管理
  *
  * 内存中维护 slim 列表供 UI 渲染，
- * 通过 MutationQueue + musicSheet preload IPC 持久化到 SQLite 虚拟歌单。
+ * 通过 MutationQueue + playlist preload IPC 持久化到 SQLite 虚拟歌单。
  * 乐观更新：先改内存 → 再异步落库。
  */
-import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
+import type { IMusicItemSlim } from '@appTypes/infra/playlist';
 import { compositeKey, isSameMedia } from '@common/mediaKey';
 import { createIndexMap, type IIndexMap } from '@common/indexMap';
 import musicItemToSlim from '@common/musicItemToSlim';
 import MutationQueue from '@common/mutationQueue';
 import { syncKV } from '@renderer/common/kvStore';
-import { playQueueBridge } from '@infra/musicSheet/renderer';
+import { playQueueBridge } from '@infra/playlist/renderer';
 import { store, musicQueueAtom } from './store';
 import type { IShuffleSnapshot } from './types';
 
@@ -95,11 +95,11 @@ class PlayQueue {
      * 替换整个队列。
      * @param items   歌曲列表（IMusicItem 或 IMusicItemSlim 均可）
      * @param options.playIndex    起始播放位置
-     * @param options.fromSheetId  可选性能优化提示：若来自某本地歌单，主进程用 INSERT...SELECT
+     * @param options.fromPlaylistId  可选性能优化提示：若来自某本地歌单，主进程用 INSERT...SELECT
      */
     setQueue(
         items: (IMusic.IMusicItem | IMusicItemSlim)[],
-        options?: { playIndex?: number; fromSheetId?: string },
+        options?: { playIndex?: number; fromPlaylistId?: string },
     ): void {
         const uniqueItems = [...new Map(items.map((item) => [this.keyOf(item), item])).values()];
         const slims = uniqueItems.map(musicItemToSlim);
@@ -112,7 +112,7 @@ class PlayQueue {
         this.syncAtom();
 
         this.mutationQueue.enqueue(() =>
-            playQueueBridge.set(uniqueItems as IMusic.IMusicItem[], options?.fromSheetId),
+            playQueueBridge.set(uniqueItems as IMusic.IMusicItem[], options?.fromPlaylistId),
         );
     }
 
@@ -120,13 +120,14 @@ class PlayQueue {
      * 下一首播放。
      * 将指定歌曲移到当前歌曲之后（已存在则先移除再插入）。
      * Shuffle 模式下同时更新 shuffle 导航，确保新歌曲在随机序列的下一位。
+     * 返回是否插入了歌曲。仅 Random 模式允许将正在播放的歌曲排到下一首。
      */
-    addNext(items: (IMusic.IMusicItem | IMusicItemSlim)[]): void {
+    addNext(items: (IMusic.IMusicItem | IMusicItemSlim)[]): boolean {
         const slims = items.map(musicItemToSlim);
         const currentMusic = this.getCurrentMusic();
         const currentKey = currentMusic ? this.keyOf(currentMusic) : null;
 
-        // 单次遍历：过滤当前播放歌曲，同时保留对应 items 索引
+        // 单次遍历：去重，非 Random 模式排除当前曲目，并保留对应 items 索引
         const filteredSlims: IMusicItemSlim[] = [];
         const filteredItems: IMusic.IMusicItem[] = [];
         const seen = new Set<string>();
@@ -138,7 +139,7 @@ class PlayQueue {
             filteredItems.push(items[i] as IMusic.IMusicItem);
         }
 
-        if (filteredSlims.length === 0) return;
+        if (filteredSlims.length === 0) return false;
 
         // 去重：从队列中移除即将插入的歌曲
         const removeSet = new Set(filteredSlims.map((s) => this.keyOf(s)));
@@ -174,6 +175,7 @@ class PlayQueue {
 
         this.syncAtom();
         this.mutationQueue.enqueue(() => playQueueBridge.add(filteredItems, insertPos));
+        return true;
     }
 
     /** 追加到队尾 */

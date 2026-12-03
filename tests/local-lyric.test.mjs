@@ -286,7 +286,7 @@ function managerHarness() {
                 '@common/musicItemToSlim',
                 '@common/delay',
                 '@common/throttle',
-                '@infra/musicSheet/renderer',
+                '@infra/playlist/renderer',
                 '@infra/pluginManager/renderer',
                 '@infra/appConfig/renderer',
                 '@infra/downloadManager/renderer',

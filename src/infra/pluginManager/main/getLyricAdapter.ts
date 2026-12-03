@@ -16,7 +16,7 @@ import path from 'path';
 import axios from 'axios';
 import { isSameMedia } from '@common/mediaKey';
 import type { ILocalLyricSource, IMediaMetaProvider } from '@appTypes/infra/mediaMeta';
-import type { IMusicItemProvider } from '@appTypes/infra/musicSheet';
+import type { IMusicItemProvider } from '@appTypes/infra/playlist';
 import { parseAudioMeta } from '@infra/localMusic/common/parseAudioMeta';
 
 /** getLyric 适配器所需的参数 */
@@ -87,7 +87,7 @@ function readSiblingLyric(localPath: string, lrcUrl?: string, strict = false): I
  * @param params 请求参数
  * @param callPluginMethod 调用插件方法的函数
  * @param mediaMeta mediaMeta DI 接口
- * @param musicItemProvider musicSheet DI 接口
+ * @param musicItemProvider playlist DI 接口
  * @returns 歌词源结果，或 null
  */
 export async function getLyricAdapter(

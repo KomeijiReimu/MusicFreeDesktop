@@ -8,6 +8,66 @@
 import { cleanMediaInput, resetMediaItem, resetMediaItems } from '../common/mediaUtil';
 
 /**
+ * 歌单相关方法的旧名称：手机端起插件协议改用 playlist 命名，旧插件只实现旧名。
+ * 桌面端按新名调用；插件没有实现新名时改调对应的旧名。
+ */
+export const PLAYLIST_METHOD_FALLBACKS = {
+    getPlaylistInfo: 'getMusicSheetInfo',
+    importPlaylist: 'importMusicSheet',
+    getRecommendPlaylistTags: 'getRecommendSheetTags',
+    getRecommendPlaylistsByTag: 'getRecommendSheetsByTag',
+} as const;
+
+const FALLBACK_TO_METHOD: Record<string, string> = Object.fromEntries(
+    Object.entries(PLAYLIST_METHOD_FALLBACKS).map(([method, fallback]) => [fallback, method]),
+);
+
+/** 插件方法名 → 桌面端使用的方法名（旧名换成对应新名，其余不变） */
+export function toInternalMethodName(name: string): string {
+    return FALLBACK_TO_METHOD[name] ?? name;
+}
+
+/**
+ * 插件按方法名提供的提示文案：只保留字符串数组；旧方法名的键换成新名（插件已提供有效的新名键时不覆盖）
+ */
+export function toInternalHints(hints: unknown): Record<string, string[]> | undefined {
+    if (!hints || typeof hints !== 'object' || Array.isArray(hints)) return undefined;
+    const isTextList = (value: unknown): value is string[] =>
+        Array.isArray(value) && value.every((item) => typeof item === 'string');
+    const source = hints as Record<string, unknown>;
+    const out: Record<string, string[]> = {};
+    for (const [key, value] of Object.entries(source)) {
+        if (!isTextList(value)) continue;
+        const name = toInternalMethodName(key);
+        if (name === key || !isTextList(source[name])) out[name] = value;
+    }
+    return out;
+}
+
+/** 插件声明的搜索类型 → 桌面端使用的类型（旧插件的 'sheet' 记作 'playlist'），去重 */
+export function toInternalSearchTypes(types: unknown): string[] | undefined {
+    if (!Array.isArray(types)) return undefined;
+    const out: string[] = [];
+    for (const type of types) {
+        if (typeof type !== 'string') continue;
+        const internal = type === 'sheet' ? 'playlist' : type;
+        if (!out.includes(internal)) out.push(internal);
+    }
+    return out;
+}
+
+/**
+ * 搜索歌单时发给插件的类型：只声明了 'playlist' 的新版插件收到 'playlist'；
+ * 其余（声明了 'sheet' 或未声明搜索类型）收到旧插件使用的 'sheet'
+ */
+export function toPluginSearchType(type: unknown, declared: unknown): unknown {
+    if (type !== 'playlist') return type;
+    return Array.isArray(declared) && declared.includes('playlist') && !declared.includes('sheet')
+        ? 'playlist'
+        : 'sheet';
+}
+
+/**
  * 方法标准化器定义。
  * - beforeCall: 在调用插件方法前对参数进行清洗/转换。接收原始 args 数组，返回新 args。
  * - afterCall: 在调用插件方法后对返回值进行标准化。接收原始返回值、平台名及原始调用参数。
@@ -119,9 +179,14 @@ export const methodNormalizers: Partial<
             });
 
             if (page <= 1) {
-                // 合并信息
+                // 合并信息；平台与 id 保持原专辑的，翻页按同一专辑请求
                 return {
-                    albumItem: { ...albumItem, ...(result?.albumItem ?? {}) },
+                    albumItem: {
+                        ...albumItem,
+                        ...(result?.albumItem ?? {}),
+                        platform: albumItem.platform,
+                        id: albumItem.id,
+                    },
                     isEnd: result.isEnd === false ? false : true,
                     musicList: result.musicList,
                 };
@@ -145,15 +210,15 @@ export const methodNormalizers: Partial<
         },
     },
 
-    // ─── getMusicSheetInfo ───
-    getMusicSheetInfo: {
+    // ─── getPlaylistInfo ───
+    getPlaylistInfo: {
         beforeCall(args) {
             return [cleanMediaInput(args[0]), args[1]];
         },
         afterCall(result, platform, args) {
             if (!result) throw new Error();
 
-            const sheetItem = args[0] as IMusic.IMusicSheetItem;
+            const playlistItem = args[0] as IMusic.IPlaylistItem;
             const page = args[1] as number;
 
             result?.musicList?.forEach((_: any) => {
@@ -162,7 +227,13 @@ export const methodNormalizers: Partial<
 
             if (page <= 1) {
                 return {
-                    sheetItem: { ...sheetItem, ...(result?.sheetItem ?? {}) },
+                    // 新版插件返回 playlistItem，旧插件返回 sheetItem；平台与 id 保持原歌单的，翻页按同一歌单请求
+                    playlistItem: {
+                        ...playlistItem,
+                        ...(result?.playlistItem ?? result?.sheetItem ?? {}),
+                        platform: playlistItem.platform,
+                        id: playlistItem.id,
+                    },
                     isEnd: result.isEnd === false ? false : true,
                     musicList: result.musicList,
                 };
@@ -174,10 +245,10 @@ export const methodNormalizers: Partial<
             }
         },
         defaultResult(args) {
-            const sheetItem = args[0] as IMusic.IMusicSheetItem;
+            const playlistItem = args[0] as IMusic.IPlaylistItem;
             return {
-                sheetItem,
-                musicList: sheetItem?.musicList ?? [],
+                playlistItem,
+                musicList: playlistItem?.musicList ?? [],
                 isEnd: true,
             };
         },
@@ -199,8 +270,8 @@ export const methodNormalizers: Partial<
         defaultResult: () => ({ isEnd: true, data: [] }),
     },
 
-    // ─── importMusicSheet ───
-    importMusicSheet: {
+    // ─── importPlaylist ───
+    importPlaylist: {
         afterCall(result, platform) {
             return resetMediaItems(result, platform);
         },
@@ -241,9 +312,9 @@ export const methodNormalizers: Partial<
         defaultResult: (args) => ({ isEnd: true, topListItem: args[0], musicList: [] }),
     },
 
-    // ─── getRecommendSheetTags ───
-    // 旧版不对 getRecommendSheetTags 结果做 resetMediaItem，保持一致
-    getRecommendSheetTags: {
+    // ─── getRecommendPlaylistTags ───
+    // 旧版不对推荐歌单标签结果做 resetMediaItem，保持一致
+    getRecommendPlaylistTags: {
         afterCall(result) {
             if (!result) return { data: [] };
             return result;
@@ -251,8 +322,8 @@ export const methodNormalizers: Partial<
         defaultResult: () => ({ data: [] }),
     },
 
-    // ─── getRecommendSheetsByTag ───
-    getRecommendSheetsByTag: {
+    // ─── getRecommendPlaylistsByTag ───
+    getRecommendPlaylistsByTag: {
         afterCall(result, platform) {
             if (!result) return { isEnd: true, data: [] };
             return {

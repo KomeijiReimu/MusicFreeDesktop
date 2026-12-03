@@ -15,8 +15,8 @@
 
 import { syncKV, asyncKV } from '@renderer/common/kvStore';
 import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
-import type { IBackupData, IBackupSheet } from '@appTypes/infra/backup';
-import { DOWNLOADED_SHEET_ID } from '@infra/musicSheet/common/constant';
+import type { IBackupData, IBackupPlaylist } from '@appTypes/infra/backup';
+import { DOWNLOADED_PLAYLIST_ID } from '@infra/playlist/common/constant';
 import type { IMediaMeta } from '@appTypes/infra/mediaMeta';
 
 // ─── 常量 ───
@@ -263,7 +263,7 @@ function getLegacyDownloadData(item: IMusic.IMusicItem): IMediaMeta['downloadDat
  *
  * 1. 读取旧版 musicSheetDB 的歌单 + 歌曲
  * 2. 组装 IBackupData JSON → 写入临时文件 → 调用 backup.restoreFromFile → 删除临时文件
- * 3. 迁移星标歌单（通过 musicSheet.starMusicSheet IPC）
+ * 3. 迁移星标歌单（通过 playlistManager.starPlaylist IPC）
  * 4. 迁移播放队列（通过 playQueueBridge.set）
  * 5. 迁移最近播放（通过 asyncKV）
  */
@@ -271,7 +271,7 @@ export async function executeMigration(): Promise<MigrationResult> {
     // 延迟导入避免循环依赖
     const { default: backup } = await import('@infra/backup/renderer');
     const { default: mediaMeta } = await import('@infra/mediaMeta/renderer');
-    const { default: musicSheet, playQueueBridge } = await import('@infra/musicSheet/renderer');
+    const { default: playlistManager, playQueueBridge } = await import('@infra/playlist/renderer');
     const { default: fsUtil } = await import('@infra/fsUtil/renderer');
 
     try {
@@ -282,7 +282,7 @@ export async function executeMigration(): Promise<MigrationResult> {
             return { success: true, sheetsImported: 0, songsImported: 0 };
         }
 
-        const backupSheets: IBackupSheet[] = [];
+        const backupSheets: IBackupPlaylist[] = [];
         const musicPool = new Map<string, IMusic.IMusicItem>();
         let totalSongs = 0;
 
@@ -313,7 +313,7 @@ export async function executeMigration(): Promise<MigrationResult> {
                 }
             }
 
-            // 组装 IBackupSheet[]
+            // 组装 IBackupPlaylist[]
             for (const sheet of sheets) {
                 const musicList: IMusic.IMusicItem[] = [];
                 for (const ref of sheet.musicList ?? []) {
@@ -385,9 +385,9 @@ export async function executeMigration(): Promise<MigrationResult> {
                     });
                 }
 
-                musicSheet.addMusicToSheet(
+                playlistManager.addMusicToPlaylist(
                     downloadedItems.map(({ item }) => item),
-                    DOWNLOADED_SHEET_ID,
+                    DOWNLOADED_PLAYLIST_ID,
                 );
             }
         } catch (e) {
@@ -399,19 +399,19 @@ export async function executeMigration(): Promise<MigrationResult> {
         const prefDB = await openLegacyDB(LEGACY_USER_PREF_DB);
         if (prefDB) {
             try {
-                // 星标歌单（旧版存储了完整 IMusicSheetItem 对象）
-                const starredSheets = await readPrefValue<IMusic.IMusicSheetItem[]>(
+                // 星标歌单（旧版存储了完整 IPlaylistItem 对象）
+                const starredPlaylists = await readPrefValue<IMusic.IPlaylistItem[]>(
                     prefDB,
                     'starredMusicSheets',
                 );
-                if (starredSheets?.length) {
-                    for (const sheet of starredSheets) {
+                if (starredPlaylists?.length) {
+                    for (const sheet of starredPlaylists) {
                         if (sheet?.platform && sheet?.id != null) {
                             try {
-                                await musicSheet.starMusicSheet({
+                                await playlistManager.starPlaylist({
                                     ...sheet,
                                     id: String(sheet.id),
-                                } as IMusic.IMusicSheetItem);
+                                } as IMusic.IPlaylistItem);
                             } catch {
                                 // 单条失败不中断
                             }

@@ -143,21 +143,26 @@ export default function PluginSubscriptionModal({ close }: PluginSubscriptionMod
         let failCount = 0;
         for (const sub of valid) {
             try {
-                await pluginManager.installPlugin(sub.srcUrl.trim());
-                successCount++;
+                const result = await pluginManager.installPlugin(sub.srcUrl.trim());
+                // 已是最新版本也算更新成功；插件列表里有任何一个安装失败则算失败
+                if ((result.success || result.upToDate) && !result.failed) {
+                    successCount++;
+                } else {
+                    failCount++;
+                }
             } catch {
                 failCount++;
             }
         }
         if (failCount === 0) {
-            showToast(t('plugin.update_successfully'));
+            showToast(t('plugin.update_successfully'), { type: 'success' });
         } else {
             showToast(
                 t('plugin.subscription_update_summary', {
                     success: successCount,
                     fail: failCount,
                 }),
-                { type: failCount > 0 && successCount === 0 ? 'warn' : undefined },
+                { type: successCount === 0 ? 'error' : 'warn' },
             );
         }
         setUpdating(false);

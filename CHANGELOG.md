@@ -10,10 +10,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ---
 
-## Unreleased
+## 1.0.0 - 2026-12-02
 
 ### 新增
 
+- 支持手机端新版插件协议的歌单命名：插件实现 getPlaylistInfo、importPlaylist、getRecommendPlaylistTags、getRecommendPlaylistsByTag 或声明搜索类型 playlist 时也能正常使用；只实现旧名称的插件行为不变。
 - 下载设置新增「下载间隔」与「随机抖动」：可设置两次下载任务启动之间的最小间隔（秒），并在其基础上叠加随机浮动，默认关闭。
 - 引入 Issue / PR 治理工作流：长期无活动的 Issue 会被自动标记 `stale` 并关闭；本项目暂不接受 Pull Request，收到的 PR 会附上说明后自动关闭。
 - 本地音乐列表会记住上次的排序方式，重新进入后保持。
@@ -36,6 +37,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### 变更
 
+- 通知提示（toast）重新设计：改为随主题配色的浮层，用图标颜色区分成功、提示、警告和失败；操作按钮移到右侧；关闭时有退场动画；鼠标悬停或键盘焦点在提示上时暂停自动关闭；相同内容不再重复堆叠；读屏软件会朗读提示。
 - Electron 升级到 45。macOS 版最低需要 macOS 13 Ventura（不再支持 macOS 12）。
 - 文件选择 / 保存对话框在本次运行中从上次选择的目录打开；启动后第一次打开时默认位于「下载」文件夹。
 - 应用图标换成与手机版一致的新图标，并补齐高分辨率尺寸，在 Retina 屏和 Windows 大图标下不再模糊。
@@ -47,6 +49,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### 修复
 
+- 修复插件返回的歌单或专辑信息带有不同的平台或 ID 时，歌单详情或专辑详情翻到第二页一直处于加载中的问题。
+- 修复删除正在查看的歌单后，页面停留在已删除歌单的空白页的问题；现在会回到「我喜欢」。
+- 修复恢复备份时，只要有一首歌的信息不完整（如缺标题、歌手不是文字）就整体失败并提示「SQLite3 can only bind ...」的问题；现在缺少平台或 ID 的歌曲会被跳过，其余字段不合法时新歌曲按空值恢复、库里已有的歌曲保留原有信息；歌单结构损坏的备份会整体拒绝，不会在覆盖恢复时清空现有歌单 ([#393](https://github.com/maotoumao/MusicFreeDesktop/issues/393))。
+- 修复 Windows 上显示缩放不是 100% 时，拖动桌面歌词或迷你模式窗口会一顿一顿、跟不上鼠标，缩放较高时甚至被甩出屏幕的问题。
+- 修复安全问题：插件或主题包提供的链接可以用 file: 等协议打开本机文件或程序；现在外部链接只允许 http(s) 和邮件链接，「打开下载目录」只会打开文件夹。
+- 修复安全问题：网页或其他应用通过 musicfree://install 链接可以不经确认直接安装插件（包括本机文件）；现在只接受 http(s) 地址（网络上的插件列表也只安装其中的网络地址），并会先弹框列出来源地址，确认后才安装。
+- 修复安全问题：页面中运行的脚本可以创建带完整 Node 能力的 Worker、使用 webview 标签；现在各窗口的页面只能通过预加载暴露的接口访问系统能力。
+- 修复动态主题包配置的模糊占位图（blurHash）从不显示的问题：切换或启动时，背景加载完成前会先显示与背景相近的模糊色块。
 - 修复备份文件过大的问题：本地歌曲内嵌的封面图片不再写入备份（播放时仍会从文件读取），在线歌曲不受影响。
 - 修复备份时漏掉部分歌曲的问题：歌单里缺少完整数据的歌（例如从「本地音乐」页加入、库里没有完整数据的已下载歌曲）不再被跳过，改为按歌名、歌手等展示信息导出。
 - 修复部分在线音源（WebDAV 等需附加请求头的插件音源）播放时，歌曲未播完就跳到下一首、长时间播放后卡死或无限跳歌的问题。
@@ -79,9 +89,26 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - 修复切歌后新歌词加载出来之前，桌面歌词和歌词页按新歌的进度显示上一首歌词的问题。
 - 修复 macOS 上设置页把 Cmd 组合键显示成 Ctrl 的问题（实际生效的是 Cmd），用户照着按 Ctrl 无效；Option 键也不再显示成 Alt。
 - 修复提示文字中路径、网址里的「/」显示成 `&#x2F;` 的问题（例如添加扫描文件夹时的路径重叠提示）。
+- 修复插件订阅「全部更新」时，插件下载或解析失败仍提示「更新成功」的问题；已是最新版本的插件仍算作更新成功。
+- 修复对正在播放的歌曲选择「下一首播放」时，队列没有变化却提示「已添加到下一首播放」的问题。
+- 修复歌曲右键菜单复制信息失败时仍提示「已复制」的问题；现在提示「复制失败」。
+- 修复向已达上限（10 万首）的歌单添加歌曲时仍提示「已添加」、列表里短暂出现没有保存的歌曲的问题；现在会提示歌单已达上限，写入失败时提示「添加到歌单失败」。
+- 修复提示文字中插入的内容（如文件路径、错误信息）里的引号等符号显示成 &#39; 之类转义字符的问题。
+- 修复向歌单添加歌曲后立即打开该歌单（或打开时还有其他歌单写入在进行）时，列表里缺少刚添加的歌曲、要重新进入才出现的问题。
+- 修复把已在歌单里的歌曲再次添加（例如歌曲信息有更新）后，当前列表仍显示旧的标题、歌手、专辑或封面，要重新打开歌单才更新的问题。
+- 修复一次添加的歌曲里有重复（如导入的歌单里同一首歌出现两次）时，当前列表把这首歌显示两份、重新打开歌单才恢复的问题。
+- 修复删除歌曲后再把它（不带封面的版本）加回歌单时，列表里不显示封面、要重新打开歌单才出现的问题。
+- 修复插件返回的歌曲封面不是文字（如 false、数字、对象）时，添加到歌单或播放队列失败、下载完成后文件被删除，或库里原有封面被改写的问题；这类封面现在按没有封面处理。
+- 修复下载完成后，歌曲在下载期间更新过的标题、歌手、专辑或封面被改回下载开始时的旧信息的问题；登记到「已下载」时只补上缺少的信息。
+- 修复下载即将完成时暂停又立即继续，会留下一份不在「已下载」里的重复文件、下载按钮可能一直显示「下载中」的问题（这种情况下会重新下载这首歌）；删除正在收尾的下载任务也不再留下文件；在下载收尾时退出应用，会稍等它完成登记（最多 3 秒，此时还没取到的封面不再写入文件），不再留下没有登记的文件。
+- 修复继续下载时，部分服务器的回复不带本次长度，进度一直显示 100% 的问题。
+- 修复继续下载时服务器只返回部分内容或从错误位置返回，文件不完整却被当作下载完成的问题；现在会显示下载失败，重试会从头下载。
+- 修复下载队列的「大小」列在首次下载时一直显示「-」、从头重新下载时显示上一次大小的问题。
+- 修复退出应用时窗口可能短暂闪烁白屏的问题。
 
 ### Added
 
+- Support the playlist naming of the mobile app's newer plugin protocol: plugins implementing getPlaylistInfo, importPlaylist, getRecommendPlaylistTags or getRecommendPlaylistsByTag, or declaring the playlist search type, now work too; plugins that only implement the old names behave as before.
 - Add "Download interval" and "Random jitter" download settings: configure the minimum interval (seconds) between starting two download tasks, with an optional random variation on top. Disabled by default.
 - Add issue/PR governance workflows: inactive issues are automatically marked `stale` and closed; pull requests are not accepted at the moment and are closed automatically with an explanation.
 - The local music list remembers its last sort order when you come back to it.
@@ -104,6 +131,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- Redesigned the toast notifications: they now use a floating panel that follows the theme, with the icon color marking success, info, warning or failure; the action button sits on the right; toasts animate out when closed; hovering or focusing a toast pauses its auto-dismiss; identical toasts no longer stack up; and screen readers announce them.
 - Upgrade Electron to 45. The macOS build now requires macOS 13 Ventura or later (macOS 12 is no longer supported).
 - File open / save dialogs open in the folder you last picked during the current session; the first one after launch starts in the Downloads folder.
 - The app icon now matches the mobile app and ships in high resolutions, so it is no longer blurry on Retina screens or in large Windows icon views.
@@ -115,6 +143,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- Fix playlist and album details loading forever on the second page when a plugin returned playlist or album info with a different platform or ID.
+- Fix the page staying on a blank, deleted playlist after deleting the playlist being viewed; it now returns to My Favorites.
+- Fix restoring a backup failing entirely with "SQLite3 can only bind ..." when a single song had incomplete info, such as a missing title or a non-text artist; songs without a platform or ID are now skipped, other invalid fields are restored as empty for new songs while songs already in the library keep their info, and backups with damaged playlists are rejected as a whole instead of clearing existing playlists in overwrite mode ([#393](https://github.com/maotoumao/MusicFreeDesktop/issues/393)).
+- Fix dragging the desktop lyric or mini mode window on Windows with display scaling other than 100%, where the window stuttered behind the cursor or, at higher scaling, was thrown off-screen.
+- Fix a security issue where links provided by plugins or theme packs could open local files or programs through protocols such as file:; external links are now limited to http(s) and mailto, and opening the download folder only opens folders.
+- Fix a security issue where a web page or another app could install plugins through a musicfree://install link without asking, including local files; only http(s) addresses are accepted now (plugin lists from the network only install network addresses), and a dialog listing them asks for confirmation first.
+- Fix a security issue where scripts running in the page could start Workers with full Node access and use the webview tag; window pages can now reach system features only through the interfaces exposed by the preload scripts.
+- Fix dynamic theme packs' blur placeholder (blurHash) never showing: a blurred preview close to the background now appears while the background loads, on switching and at startup.
 - Fix oversized backups: covers embedded in local songs are no longer written into the backup (they are still read from the file when playing); online songs are unaffected.
 - Fix backups silently skipping songs that have no full data in the library (e.g. downloaded songs added from Local Music whose full data was never stored); they are now exported with their title, artist and other display fields.
 - Fix some streamed online sources (WebDAV and other plugin sources requiring custom request headers) skipping to the next track before finishing, and hanging or skipping endlessly after long playback sessions.
@@ -147,6 +183,22 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - Fix the desktop lyrics and the lyrics page showing the previous song's lyrics, following the new song's progress, until the new lyrics finished loading.
 - Fix the settings page on macOS showing Cmd shortcuts as Ctrl (Cmd is what actually works), so pressing Ctrl as shown did nothing; the Option key is no longer shown as Alt either.
 - Fix `/` in paths and URLs showing up as `&#x2F;` in messages (for example the overlap warning when adding a scan folder).
+- Fix "Update all" in plugin subscriptions reporting success when a plugin failed to download or parse; plugins that are already up to date still count as updated.
+- Fix "Play next" on the song that is currently playing showing "Added to play next" although the queue did not change.
+- Fix copying song info from the context menu showing "Copied" when the copy failed; it now shows "Copy failed".
+- Fix adding songs to a playlist that has reached its 100,000-song limit still showing "Added" and briefly listing songs that were not saved; it now says the playlist is full, and shows "Failed to add to playlist" when the write fails.
+- Fix quotes and similar characters in inserted values (such as file paths and error messages) showing as escape sequences like &#39; in messages.
+- Fix a playlist opened right after adding songs to it (or while other playlist writes were still in progress) missing the songs just added until it was reopened.
+- Fix re-adding a song already in a playlist (for example with updated info) leaving the old title, artist, album or artwork in the open list until the playlist was reopened.
+- Fix a song appearing twice in the open list, until the playlist was reopened, when the songs added at once contained duplicates (for example the same song listed twice in an imported playlist).
+- Fix a song removed and then added back to a playlist without artwork showing no cover in the open list until the playlist was reopened.
+- Fix songs whose plugin-provided artwork is not text (such as false, a number or an object) failing to be added to playlists or the play queue, getting their downloaded file deleted after download, or overwriting the stored cover; such artwork is now treated as missing.
+- Fix a finished download reverting the song's title, artist, album or cover to what it was when the download started, discarding updates made in the meantime; registering a song as downloaded now only fills in missing information.
+- Fix pausing a download just as it finishes and resuming right away leaving a duplicate file outside "Downloaded" and possibly a download button stuck on "Downloading" (the song is downloaded again in this case); removing a download task while it is finishing no longer leaves its file behind; quitting the app at that moment now waits briefly for it to be registered (up to 3 seconds; a cover not yet fetched is skipped), so no unregistered file is left behind.
+- Fix resumed downloads showing 100% the whole time when the server's reply omits the length of the remaining part.
+- Fix a resumed download being treated as complete when the server returned only part of the file or resumed from the wrong position; it now shows as failed, and retrying downloads it from the beginning.
+- Fix the download queue's size column showing "-" throughout a first download, or the previous size when a download restarts from the beginning.
+- Fix windows briefly flashing white when quitting the app.
 
 ---
 

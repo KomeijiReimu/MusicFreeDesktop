@@ -192,7 +192,7 @@ export default function ScanFolderModal({ close }: ScanFolderModalProps) {
             }
         } catch (error) {
             showToast(t('local_music.folder_select_failed'), {
-                type: 'warn',
+                type: 'error',
                 description: error instanceof Error ? error.message : String(error),
             });
         }

@@ -23,6 +23,7 @@ import type {
     IBackupOrigin,
     IBackupProvider,
     IBackupResult,
+    IBackupPlaylist,
     RestoreMode,
     IBackupProgress,
 } from '@appTypes/infra/backup';
@@ -89,11 +90,11 @@ class BackupManager {
                     const raw = await fsp.readFile(filePath, 'utf-8');
                     const { musicSheets, localIgnored } = gateLocalSongs(parseBackupData(raw));
 
-                    const importResult = this.backupProvider.importSheets(
+                    const importResult = this.backupProvider.importPlaylists(
                         musicSheets,
                         mode,
-                        (current, total, sheetTitle) => {
-                            this.sendProgress({ current, total, sheetTitle });
+                        (current, total, playlistTitle) => {
+                            this.sendProgress({ current, total, sheetTitle: playlistTitle });
                         },
                     );
 
@@ -163,11 +164,11 @@ class BackupManager {
                     })) as string;
                     const { musicSheets, localIgnored } = gateLocalSongs(parseBackupData(raw));
 
-                    const importResult = this.backupProvider.importSheets(
+                    const importResult = this.backupProvider.importPlaylists(
                         musicSheets,
                         mode,
-                        (current, total, sheetTitle) => {
-                            this.sendProgress({ current, total, sheetTitle });
+                        (current, total, playlistTitle) => {
+                            this.sendProgress({ current, total, sheetTitle: playlistTitle });
                         },
                     );
 
@@ -204,7 +205,7 @@ class BackupManager {
 
     /** 组装备份数据（主进程内直接调用 provider，不经 IPC） */
     private buildBackupData(): IBackupData {
-        const sheets = this.backupProvider.getExportableSheets();
+        const playlists = this.backupProvider.getExportablePlaylists();
         return {
             version: 1,
             createdAt: Date.now(),
@@ -213,10 +214,12 @@ class BackupManager {
                 appVersion: globalContext.appVersion,
                 installationId: getInstallationId(),
             },
-            musicSheets: sheets.map((sheet) => ({
-                id: sheet.id,
-                title: sheet.title,
-                musicList: this.backupProvider.getSheetMusicRaw(sheet.id).map(withoutEmbeddedCover),
+            musicSheets: playlists.map((playlist) => ({
+                id: playlist.id,
+                title: playlist.title,
+                musicList: this.backupProvider
+                    .getPlaylistMusicRaw(playlist.id)
+                    .map(withoutEmbeddedCover),
             })),
         };
     }
@@ -296,9 +299,9 @@ function gateLocalSongs(data: IBackupData): {
         backupInstallationId !== '' &&
         backupInstallationId === getInstallationId();
     const ignored = new Set<string>();
-    const musicSheets = data.musicSheets.map((sheet) => ({
-        ...sheet,
-        musicList: sheet.musicList.filter((item) => {
+    const musicSheets = data.musicSheets.map((playlist) => ({
+        ...playlist,
+        musicList: playlist.musicList.filter((item) => {
             if (item?.platform !== LOCAL_PLUGIN_NAME || sameInstallation) return true;
             const keep = !backupInstallationId && localFileExists(item);
             if (!keep) ignored.add(String(item.id));
@@ -329,7 +332,7 @@ function localFileExists(item: IMusic.IMusicItem): boolean {
 /** 手机端 1.0 起的备份信封标识 */
 const BACKUP_ENVELOPE_FORMAT = 'musicfree-backup';
 /** 「我喜欢」歌单 id：跨端备份协议冻结的 wire 值 */
-const FAVORITE_SHEET_ID = 'favorite';
+const FAVORITE_PLAYLIST_ID = 'favorite';
 
 /** 解析备份数据（兼容旧版无 version 字段的格式与手机端 v2 信封） */
 function parseBackupData(raw: string): IBackupData {
@@ -340,12 +343,16 @@ function parseBackupData(raw: string): IBackupData {
         return {
             version: 1,
             createdAt: Date.now(),
-            musicSheets: data.musicSheets,
+            musicSheets: normalizePlaylists(data.musicSheets),
         };
     }
 
     if (data.version === 1 && Array.isArray(data.musicSheets)) {
-        return { ...(data as IBackupData), origin: parseOrigin(data.origin) };
+        return {
+            ...(data as IBackupData),
+            origin: parseOrigin(data.origin),
+            musicSheets: normalizePlaylists(data.musicSheets),
+        };
     }
 
     // 更高版本按跨端备份协议尽力读取已知段
@@ -363,14 +370,14 @@ function parseBackupData(raw: string): IBackupData {
 /**
  * 手机端 v2 备份（规则见手机端仓库 docs/跨端备份协议.md），桌面端只恢复 sections.musicSheets：
  * - 歌单段须恰有一个「我喜欢」，否则按缺段处理；缺段时报错而不是按空歌单导入，否则覆盖模式会清空现有歌单
- * - 曲目缺 platform / id 时丢弃，缺标题补空串
+ * - 歌单与曲目按 normalizePlaylists 的规则检查
  * - 本地歌曲与其他格式一样，由 gateLocalSongs 按安装标识决定是否恢复
  */
 function parseEnvelopeV2(data: any): IBackupData {
-    const sheets = data.sections?.musicSheets;
+    const playlists = data.sections?.musicSheets;
     if (
-        !Array.isArray(sheets) ||
-        sheets.filter((sheet) => sheet?.id === FAVORITE_SHEET_ID).length !== 1
+        !Array.isArray(playlists) ||
+        playlists.filter((playlist) => playlist?.id === FAVORITE_PLAYLIST_ID).length !== 1
     ) {
         throw new Error('no_playlists_in_backup');
     }
@@ -379,18 +386,35 @@ function parseEnvelopeV2(data: any): IBackupData {
         version: 1,
         createdAt: typeof data.createdAt === 'number' ? data.createdAt : Date.now(),
         origin: parseOrigin(data.origin),
-        musicSheets: sheets
-            .filter((sheet) => typeof sheet?.id === 'string' && Array.isArray(sheet.musicList))
-            .map((sheet) => ({
-                id: sheet.id,
-                title: typeof sheet.title === 'string' ? sheet.title : '',
-                musicList: sheet.musicList.filter(isImportableMusicItem).map((item: any) => ({
-                    ...item,
-                    id: String(item.id),
-                    title: typeof item.title === 'string' ? item.title : '',
-                })),
-            })),
+        // 先检查全部歌单的结构，再按协议跳过 id 不是文本的歌单
+        musicSheets: normalizePlaylists(playlists).filter(
+            (_, i) => typeof playlists[i].id === 'string',
+        ),
     };
+}
+
+/**
+ * 备份里的歌单结构必须完整：任一歌单不是对象或曲目列表不是数组时按格式错误处理，
+ * 避免覆盖恢复先清空现有歌单、再恢复不出内容。缺 platform / id 的曲目无法入库，丢弃；
+ * 其余字段在写库时处理（见 playlist 的 mergeRestoredItem）。
+ */
+function normalizePlaylists(playlists: any[]): IBackupPlaylist[] {
+    if (!playlists.every((playlist) => Array.isArray(playlist?.musicList))) {
+        throw new Error('unsupported_backup_format');
+    }
+    return playlists.map((playlist) => ({
+        id: typeof playlist.id === 'string' ? playlist.id : '',
+        title: toText(playlist.title),
+        musicList: playlist.musicList.filter(isImportableMusicItem).map((item: any) => ({
+            ...item,
+            id: String(item.id),
+        })),
+    }));
+}
+
+function toText(value: unknown): string {
+    if (typeof value === 'string') return value;
+    return Number.isFinite(value) ? String(value) : '';
 }
 
 function isImportableMusicItem(item: any): boolean {

@@ -7,7 +7,7 @@ import formatFileSize from '@common/formatFileSize';
 import downloadManager from '@infra/downloadManager/renderer';
 import fsUtil from '@infra/fsUtil/renderer';
 import localMusic from '@infra/localMusic/renderer';
-import musicSheet from '@infra/musicSheet/renderer';
+import playlistManager from '@infra/playlist/renderer';
 import Modal from '../../../ui/Modal';
 import { Button } from '../../../ui/Button';
 import './index.scss';
@@ -283,7 +283,10 @@ export default function MusicInfoModal({
             try {
                 let resolvedPath = filePath;
                 if (!resolvedPath) {
-                    const raw = await musicSheet.getRawMusicItem(musicItem.platform, musicItem.id);
+                    const raw = await playlistManager.getRawMusicItem(
+                        musicItem.platform,
+                        musicItem.id,
+                    );
                     if (typeof raw?.localPath === 'string' && raw.localPath) {
                         resolvedPath = raw.localPath;
                     } else if (raw?.url?.startsWith('file:')) {
