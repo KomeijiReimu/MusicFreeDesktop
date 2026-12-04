@@ -63,60 +63,6 @@ jobs:
                   path: ./out/MusicFree-${{ env.VERSION }}-win32-x64-portable.zip
                   retention-days: 30
 
-    build-windows-legacy:
-        runs-on: windows-latest
-        steps:
-            - uses: actions/checkout@v5
-            - uses: pnpm/action-setup@v4
-              with:
-                  version: 9
-            - uses: actions/setup-node@v5
-              with:
-                  node-version: 22
-                  cache: pnpm
-            - run: pnpm install
-            - name: Read version
-              run: |
-                  $version = node -p "require('./package.json').version"
-                  echo "VERSION=$version" >> $env:GITHUB_ENV
-            - name: Override Win7 compatibility files
-              run: |
-                  Get-ChildItem -Recurse -Filter "*.win7.ts" | ForEach-Object {
-                    $target = $_.FullName -replace '\.win7\.ts$', '.ts'
-                    Write-Host "Overriding: $target"
-                    Copy-Item $_.FullName $target -Force
-                  }
-            - name: Install Electron 22
-              run: pnpm add electron@22 --save-dev
-            # better-sqlite3 13 起基于 Node-API 10 且要求 Node 22，Electron 22 (Node 16) 继续用 12.x
-            - name: Install better-sqlite3 for Electron 22
-              run: pnpm add better-sqlite3@12.11.1
-            - run: pnpm run package
-            - uses: maotoumao/inno-setup-action-cli@main
-              with:
-                  filepath: ./release/build-windows.iss
-                  variables: /DMyAppVersion=${{ env.VERSION }} /DMyAppId=${{ secrets.MYAPPID }}
-            - name: Rename setup file
-              run: |
-                  Rename-Item -Path "./out/MusicFreeSetup.exe" -NewName "MusicFree-${{ env.VERSION }}-win32-x64-legacy-setup.exe"
-            - name: Generate portable
-              run: |
-                  New-Item -ItemType Directory -Path "./out/MusicFree-win32-x64/portable" -Force
-                  New-Item -ItemType File -Path "./out/MusicFree-win32-x64/portable/.portable" -Force
-            - name: Archive portable
-              run: |
-                  Compress-Archive -Path "./out/MusicFree-win32-x64/*" -DestinationPath "./out/MusicFree-${{ env.VERSION }}-win32-x64-legacy-portable.zip"
-            - uses: actions/upload-artifact@v6
-              with:
-                  name: MusicFree-${{ env.VERSION }}-win32-x64-legacy-setup
-                  path: ./out/MusicFree-${{ env.VERSION }}-win32-x64-legacy-setup.exe
-                  retention-days: 30
-            - uses: actions/upload-artifact@v6
-              with:
-                  name: MusicFree-${{ env.VERSION }}-win32-x64-legacy-portable
-                  path: ./out/MusicFree-${{ env.VERSION }}-win32-x64-legacy-portable.zip
-                  retention-days: 30
-
     build-macos-x64:
         runs-on: macos-15-intel
         steps:
@@ -172,7 +118,8 @@ jobs:
                   retention-days: 30
 
     build-linux:
-        runs-on: ubuntu-latest
+        # rpm 6 on ubuntu-latest is incompatible with the current RPM maker.
+        runs-on: ubuntu-24.04
         steps:
             - uses: actions/checkout@v5
             - name: Install system dependencies
